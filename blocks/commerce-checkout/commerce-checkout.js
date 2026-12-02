@@ -87,6 +87,7 @@ import {
   setCheckoutFormsValidator,
 } from '../adyen-payment/index.js';
 import { isNative3DSAction, showError } from '../adyen-payment/utils.js';
+import { renderAction } from '../adyen-payment-additional-action/adyen-payment-additional-action.js';
 import { STORAGE_KEYS } from '../adyen-payment/storage.js';
 import { returnToCheckoutAfterDecline } from '../adyen-payment/decline.js';
 
@@ -654,6 +655,30 @@ export default async function decorate(block) {
           // The backend may already have recovered the cart and returned its id.
           recover: !result.newCartId,
         });
+        return;
+      }
+
+      if (result?.action?.type === 'redirect') {
+        // The shopper leaves the page to complete the payment, so do not show the order
+        // confirmation first: keep the spinner up and start the redirect. renderAction records
+        // the pending order and saves the checkout instance, so the return page can finish
+        // the payment for this order and show the confirmation then.
+        console.info('[handleOrderPlaced] Redirect action - redirecting without the success page');
+        resetPlacingOrderState();
+        const redirectContainer = document.createElement('div');
+        redirectContainer.hidden = true;
+        document.body.appendChild(redirectContainer);
+        try {
+          await renderAction(redirectContainer, result.action, orderData);
+        } catch (redirectError) {
+          console.error('[handleOrderPlaced] Redirect could not be started:', redirectError);
+          placingOrder = false;
+          removeOverlaySpinner(loaderRef, $loader);
+          showError(
+            document.body,
+            'We could not open the payment page. Please try again or use a different payment method.',
+          );
+        }
         return;
       }
 
