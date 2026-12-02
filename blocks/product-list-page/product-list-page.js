@@ -98,11 +98,6 @@ export default async function decorate(block) {
     });
   }
 
-  // The first product images are the LCP candidates: fetch them with high priority.
-  const PRIORITY_IMAGES = 2;
-  let renderedImages = 0;
-  events.on('search/result', () => { renderedImages = 0; }, { eager: true });
-
   const getAddToCartButton = (product) => {
     if (product.typename === 'ComplexProductView') {
       const button = document.createElement('div');
@@ -158,14 +153,9 @@ export default async function decorate(block) {
           const anchorWrapper = document.createElement('a');
           anchorWrapper.href = getProductLink(product.urlKey, product.sku);
 
-          renderedImages += 1;
           tryRenderAemAssetsImage(ctx, {
             alias: product.sku,
-            imageProps: {
-              ...defaultImageProps,
-              sizes: '(min-width: 900px) 25vw, 50vw',
-              ...(renderedImages <= PRIORITY_IMAGES && { fetchpriority: 'high' }),
-            },
+            imageProps: defaultImageProps,
             wrapper: anchorWrapper,
             params: {
               width: defaultImageProps.width,
@@ -199,7 +189,6 @@ export default async function decorate(block) {
     const totalCount = payload.result?.totalCount || 0;
 
     block.classList.toggle('product-list-page--empty', totalCount === 0);
-    block.classList.toggle('product-list-page--no-facets', !payload.result?.facets?.length);
 
     // Results Info
     $resultInfo.innerHTML = payload.request?.phrase

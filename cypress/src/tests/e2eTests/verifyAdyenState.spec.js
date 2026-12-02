@@ -16,7 +16,6 @@
  * 10. getPreviousOrderData when nothing stored – returns default shape with null fields
  * 11. getPreviousOrderData when data is stored – returns stored values
  * 12. setPaymentResult / clearPaymentResult – round-trip via localStorage
- * 13. setRedirectPaymentCode / getRedirectPaymentCode / clearRedirectPaymentCode – localStorage round-trip
  * 14. setActiveComponent / getActiveComponent – in-memory reference round-trip
  * 15. setPaymentResultFetchPromise / getPaymentResultFetchPromise – in-memory promise round-trip
  * 16. getPaymentResult (async) – waits for paymentResultFetchPromise then reads cache/localStorage
@@ -334,76 +333,6 @@ describe('setPaymentResult / clearPaymentResult – localStorage round-trip', ()
       win.__setPaymentResult({ resultCode: 'Authorised', pspReference: 'PSP123' });
       win.__clearPaymentResult();
       expect(win.localStorage.getItem('adyen_payment_result')).to.be.null;
-    });
-  });
-});
-
-// ===========================================================================
-// Helper: expose redirect payment code helpers on window
-// ===========================================================================
-
-function visitAndExposeRedirectPaymentCode() {
-  cy.visit('/', { failOnStatusCode: false });
-
-  cy.window().then((win) => {
-    const ls = win.localStorage;
-    const REDIRECT_CODE_KEY = 'adyen_redirect_payment_code';
-
-    win.__setRedirectPaymentCode = (code) => {
-      ls.setItem(REDIRECT_CODE_KEY, code);
-    };
-
-    win.__getRedirectPaymentCode = () => ls.getItem(REDIRECT_CODE_KEY);
-
-    win.__clearRedirectPaymentCode = () => {
-      ls.removeItem(REDIRECT_CODE_KEY);
-    };
-  });
-}
-
-// ===========================================================================
-// Suite 8 – setRedirectPaymentCode / getRedirectPaymentCode / clearRedirectPaymentCode
-// ===========================================================================
-describe('setRedirectPaymentCode – stores Commerce payment method code in localStorage', () => {
-  beforeEach(() => {
-    visitAndExposeRedirectPaymentCode();
-    cy.window().then((win) => {
-      win.localStorage.removeItem('adyen_redirect_payment_code');
-    });
-  });
-
-  it('setRedirectPaymentCode writes the code to localStorage', () => {
-    cy.window().then((win) => {
-      win.__setRedirectPaymentCode('adyen_klarna_US');
-      expect(win.localStorage.getItem('adyen_redirect_payment_code')).to.equal('adyen_klarna_US');
-    });
-  });
-
-  it('getRedirectPaymentCode returns the stored code', () => {
-    cy.window().then((win) => {
-      win.__setRedirectPaymentCode('adyen_affirm');
-      expect(win.__getRedirectPaymentCode()).to.equal('adyen_affirm');
-    });
-  });
-
-  it('getRedirectPaymentCode returns null when no code stored', () => {
-    cy.window().then((win) => {
-      expect(win.__getRedirectPaymentCode()).to.be.null;
-    });
-  });
-
-  it('clearRedirectPaymentCode removes the stored code from localStorage', () => {
-    cy.window().then((win) => {
-      win.__setRedirectPaymentCode('adyen_klarna_paynow');
-      win.__clearRedirectPaymentCode();
-      expect(win.localStorage.getItem('adyen_redirect_payment_code')).to.be.null;
-    });
-  });
-
-  it('clearRedirectPaymentCode is a no-op when nothing stored (does not throw)', () => {
-    cy.window().then((win) => {
-      expect(() => win.__clearRedirectPaymentCode()).to.not.throw();
-      expect(win.__getRedirectPaymentCode()).to.be.null;
     });
   });
 });

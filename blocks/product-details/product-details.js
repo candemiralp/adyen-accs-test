@@ -32,7 +32,6 @@ import {
   fetchPlaceholders,
   getProductLink,
   getProductSku,
-  isExpressCheckoutEnabled,
 } from '../../scripts/commerce.js';
 import { loadCSS } from '../../scripts/aem.js';
 
@@ -158,7 +157,7 @@ export default async function decorate(block) {
     CarouselThumbnail: (ctx) => {
       if (ctx.mediaType === 'image') {
         tryRenderAemAssetsImage(ctx, {
-          ...imageSlotConfig(ctx, '100px'),
+          ...imageSlotConfig(ctx),
           wrapper: document.createElement('span'),
         });
       }
@@ -167,7 +166,7 @@ export default async function decorate(block) {
     CarouselMainImage: (ctx) => {
       if (ctx.mediaType === 'image') {
         tryRenderAemAssetsImage(ctx, {
-          ...imageSlotConfig(ctx, '(min-width: 900px) 40vw, 80vw'),
+          ...imageSlotConfig(ctx),
         });
       }
     },
@@ -468,7 +467,7 @@ export default async function decorate(block) {
   // Failures are isolated — a missing wallet (e.g. Apple Pay on non-Safari)
   // never breaks the rest of the PDP.
   const pdpSku = product?.sku || getProductSku();
-  if (pdpSku && isExpressCheckoutEnabled()) {
+  if (pdpSku) {
     const expressBlockNames = [
       'adyen-payment-applepay-express',
       'adyen-payment-googlepay-express',
@@ -698,14 +697,13 @@ function setMetaTags(product) {
 /**
  * Returns the configuration for an image slot.
  * @param ctx - The context of the slot.
- * @param sizes - The `sizes` attribute, so the browser picks a fitting srcset candidate.
  * @returns The configuration for the image slot.
  */
-function imageSlotConfig(ctx, sizes) {
+function imageSlotConfig(ctx) {
   const { data, defaultImageProps } = ctx;
   return {
     alias: data.sku,
-    imageProps: sizes ? { ...defaultImageProps, sizes } : defaultImageProps,
+    imageProps: defaultImageProps,
 
     params: {
       width: defaultImageProps.width,

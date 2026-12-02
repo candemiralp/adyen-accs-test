@@ -79,24 +79,16 @@ import {
   getPaymentResultSync,
   setPaymentResult,
   mountNative3DSComponent,
-  fetchPreAuthPayment,
-  getCartDataSnapshot,
-  getCheckoutDataSnapshot,
-  getScopeCode,
   recoverCart,
   resumePendingRecovery,
   setRecoveryStartCallback,
-  setRedirectPaymentCode,
-  clearRedirectPaymentCode,
-  waitForOnSubmitResult,
-  setHandlePlaceOrderActive,
   setPlacedOrderCartId,
   getPlacedOrderCartId,
   setCheckoutFormsValidator,
-  getCompletedPaymentResultForCart,
 } from '../adyen-payment/index.js';
 import { isNative3DSAction, showError } from '../adyen-payment/utils.js';
 import { STORAGE_KEYS } from '../adyen-payment/storage.js';
+import { returnToCheckoutAfterDecline } from '../adyen-payment/decline.js';
 
 // Checkout success block import
 import {
@@ -301,11 +293,8 @@ export default async function decorate(block) {
     // Store the cartId before placeOrder is called, since cart/reset will clear sessionStorage
     setPlacedOrderCartId(cartId);
     await displayOverlaySpinner(loaderRef, $loader);
-    // Clear any stale pendingOrderData from a previous redirect flow.
-    // If left in localStorage it can bleed into the pre-auth 3DS path:
-    // onAdditionalDetails falls through to the server-side branch, finds the
-    // stale order, emits order/placed, and handleOrderPlaced replaces the
-    // pre-auth overlay (which has __onComplete) with one that has __onComplete=null.
+    // Clear any stale pendingOrderData from a previous redirect flow, so an action's
+    // completion can only ever finish the order about to be placed.
     clearPendingOrderData();
     try {
       // Payment Services credit card
@@ -338,225 +327,16 @@ export default async function decorate(block) {
           return;
         }
         lastPlacedOrderPaymentCode = code;
-        if (code === 'adyen_affirm' || code.startsWith('adyen_klarna')) {
-          displayOverlaySpinner(loaderRef, $loader);
-          // Store the Commerce payment method code before the redirect so that
-          // redirect.js can use it directly on return. The Adyen SDK's
-          // paymentMethod.type (e.g. 'klarna') lacks regional suffixes (e.g.
-          // '_US') and may not match Commerce's available_payment_methods list.
-          setRedirectPaymentCode(code);
-          console.info('[handlePlaceOrder] Redirect payment method, calling component.submit()');
-          component.submit();
-          return;
-        }
-        // Signal to createDefaultOnSubmit that handlePlaceOrder owns order placement.
-        // This causes createDefaultOnSubmit to resolve with 'Backend' instead of
-        // 'Authorised', preventing onPaymentCompleted from also calling placeOrder.
-        // Apple Pay and PayPal do NOT go through this path (no Place Order button),
-        // so their onPaymentCompleted → placeOrder flow is unaffected.
-        setHandlePlaceOrderActive(true);
-        console.info('[handlePlaceOrder] Non-redirect Adyen method, proceeding with standard flow');
-        // Set a payment method with a component state.
-        // Capture the serialized state NOW before pre-auth mutates component.data
-        // (the Adyen SDK adds details/paymentData to component.data after 3DS
-        // completes, which Commerce would hoist to top-level additional_information
-        // keys and cause the backend to take the details flow instead of initial).
-        const componentStateJson = JSON.stringify(component.data);
-        const preOrderAdditional = [
-          { key: 'state', value: componentStateJson },
-        ];
-        // For payment methods whose Drop-in calls onSubmit (e.g. Google Pay, ACH),
-        // the checkout-instance-level createDefaultOnSubmit POSTs to /payments
-        // asynchronously in parallel with triggerPlaceOrder(). We must wait for
-        // that call to complete so the pspReference it stores via setPaymentResult()
-        // is available here as preOrderPspReference.
-        //
-        // Without this wait, preOrderPspReference is always null for Google Pay:
-        //   1. SDK fires component onSubmit → triggerPlaceOrder() (sync) → handlePlaceOrder starts
-        //   2. SDK fires instance onSubmit (createDefaultOnSubmit) → async POST /payments
-        //   3. handlePlaceOrder reads getPaymentResultSync() → null (POST not done yet)
-        //   4. process-order-payment gets no preOrderPspReference → calls /payments again
-        //   5. Adyen 422 "token already used" → resultCode: Error → spurious cart recovery
-        //
-        // For redirect methods (klarna, affirm) and adyen_scheme (pre-auth), onSubmit
-        // is handled differently and does not store a preOrderPspReference, so we skip
-        // the wait. The 8 s timeout in waitForOnSubmitResult() ensures we are never
-        // blocked indefinitely if the SDK does not fire the instance-level onSubmit.
-        const isRedirectMethod = code === 'adyen_affirm' || code.startsWith('adyen_klarna');
-        const isPreAuthScheme = code === 'adyen_scheme';
-        if (!isRedirectMethod && !isPreAuthScheme) {
-          await waitForOnSubmitResult(8000);
-        }
-        // For payment methods whose Drop-in calls onSubmit (e.g. ACH), the frontend
-        // already submitted a /payments request before placeOrder runs. That pre-order
-        // call uses cartId as the Adyen reference, so the AUTHORISATION webhook arrives
-        // with a pspReference that process-order-payment has no record of.
-        // Forward that pspReference so the backend can register a second order-lookup
-        // entry, allowing events-consumer to correlate the webhook to the order.
-        // Only a completed payment written for this cart is forwarded, and never for cards or
-        // redirect methods, which do not pay before placeOrder: a result left over from an
-        // earlier attempt (a declined card, another cart) would otherwise be claimed as this
-        // order's payment and get the order rejected.
-        const preOrderResult = isRedirectMethod || isPreAuthScheme
-          ? null
-          : getCompletedPaymentResultForCart(cartId);
-        console.info('[handlePlaceOrder] Checking for pre-order payment result:', {
-          hasPreOrderResult: !!preOrderResult,
-          preOrderResult: preOrderResult ? {
-            pspReference: preOrderResult.pspReference,
-            resultCode: preOrderResult.resultCode,
-            merchantReference: preOrderResult.merchantReference,
-          } : null,
-        });
-        if (preOrderResult?.pspReference) {
-          console.info('[handlePlaceOrder] Pre-order pspReference found:', preOrderResult.pspReference);
-          preOrderAdditional.push({
-            key: 'preOrderPspReference',
-            value: preOrderResult.pspReference,
-          });
-        } else {
-          console.info('[handlePlaceOrder] No pre-order pspReference available - will use backend payment flow');
-        }
+        console.info('[handlePlaceOrder] Adyen method, proceeding with standard flow');
+        // Set a payment method with the component state. The order-placement webhook
+        // authorises the payment, including any 3DS2 authentication, after the order exists.
         console.info('[handlePlaceOrder] Setting payment method via setPaymentMethod API');
         await checkoutApi.setPaymentMethod({
           code,
-          additional_data: preOrderAdditional,
+          additional_data: [{ key: 'state', value: JSON.stringify(component.data) }],
         });
-
-        // Pre-auth: authenticate shopper via 3DS2 BEFORE creating the order.
-        // Skip for stored cards (storedPaymentMethodId) — they are already
-        // tokenized contracts; authenticationOnly is not supported for them.
-        if (
-          code === 'adyen_scheme'
-          && !component.data?.paymentMethod?.storedPaymentMethodId
-        ) {
-          const cartSnapshot = getCartDataSnapshot();
-          const checkoutSnapshot = getCheckoutDataSnapshot();
-          if (!cartSnapshot?.id) {
-            throw new Error(
-              'Cart is no longer available. Please refresh the page and try again.',
-            );
-          }
-          console.debug('[FRONTEND-TRACE] Pre-auth payment about to be called', {
-            cartId: cartSnapshot?.id,
-            cartTotal: cartSnapshot?.total,
-            cartData: cartSnapshot,
-            checkoutEmail: checkoutSnapshot?.email,
-            checkoutIsGuest: checkoutSnapshot?.isGuest,
-            checkoutData: checkoutSnapshot,
-            scope: getScopeCode(),
-          });
-          const preAuthResult = await fetchPreAuthPayment(
-            component.data,
-            cartSnapshot,
-            checkoutSnapshot,
-            getScopeCode(),
-          );
-
-          // Store the pre-auth result so it can be retrieved by getPaymentResultSync()
-          // at line 349 when handling the actual order placement.
-          // This ensures the preOrderPspReference gets passed to the backend's /payments action.
-          if (preAuthResult) {
-            console.info('[handlePlaceOrder] Storing pre-auth result:', {
-              pspReference: preAuthResult.pspReference,
-              resultCode: preAuthResult.resultCode,
-              merchantReference: preAuthResult.merchantReference,
-            });
-            setPaymentResult(preAuthResult);
-          }
-
-          if (preAuthResult?.action?.type === 'threeDS2') {
-            // 3DS2 required — complete auth in the modal before placing the order
-            const preAuthCompletion = await new Promise((resolve, reject) => {
-              mountNative3DSComponent(preAuthResult.action, null, {
-                onComplete: (result) => {
-                  resolve(result);
-                },
-                onDismiss: () => reject(new Error('3DS2 cancelled by user')),
-              });
-            });
-            // Guard: if the bank refused the challenge, stop here.
-            // onPaymentFailed resolves the Promise with the refused resultCode
-            // instead of rejecting so we can show a user-friendly message.
-            const { resultCode } = preAuthCompletion;
-            if (
-              resultCode !== 'Authorised'
-              && resultCode !== 'AuthenticationFinished'
-            ) {
-              throw new Error(
-                `3DS2 authentication was not completed successfully (${resultCode || 'Refused'}). Please try again or use a different payment method.`,
-              );
-            }
-            // Pre-auth succeeded (3DS challenge completed, resultCode = AuthenticationFinished).
-            // The Drop-in internally called /payments/details and fully consumed the
-            // details.threeDSResult + paymentData token pair. Re-submitting those to
-            // /payments/details again (Fix #2) causes a 422 "already processed" from Adyen.
-            //
-            // Correct approach (Adyen standalone authentication docs):
-            // After AuthenticationFinished the response body contains threeDS2Result objects
-            // with the SCA outcome (authenticationValue, eci, dsTransID, transStatus, etc.).
-            // The backend must make a NEW /payments call with mpiData populated from those
-            // values — it must NOT call /payments/details again.
-            //
-            // preAuthCompletion is formed in handlers.js via cb({ ...result, ... }) where
-            // the result is the full /payments/details response body, so threeDS2Result is at
-            // preAuthCompletion.threeDS2Result.
-            //
-            // We also continue passing 'state' (pre-captured before pre-auth) so the backend
-            // can build the full /payments request (paymentMethod, browserInfo, addresses, etc.).
-            // See: https://docs.adyen.com/online-payments/3d-secure/other-3ds-flows/authentication-only/
-            const preAuthAdditional = [
-              { key: 'state', value: componentStateJson },
-            ];
-            if (preAuthCompletion.threeDS2Result) {
-              // Pass the authentication result object so the backend can authorize via a new
-              // /payments call with mpiData (authenticationValue, eci, dsTransID, transStatus).
-              preAuthAdditional.push({
-                key: 'threeDS2Result',
-                value: JSON.stringify(preAuthCompletion.threeDS2Result),
-              });
-            }
-            await checkoutApi.setPaymentMethod({
-              code,
-              additional_data: preAuthAdditional,
-            });
-            // Fall through to placeOrder — authentication complete
-          } else if (
-            preAuthResult?.resultCode === 'AuthenticationNotRequired'
-          ) {
-            // AuthenticationNotRequired: no 3DS2 validation needed.
-            // Send a direct authorization request to Adyen — the backend must
-            // make a new /payments call (not /payments/details) using the card
-            // state. There are no threeDS2Result or threeDSPaymentData tokens to
-            // forward because no authentication challenge was performed.
-            // See: https://docs.adyen.com/online-payments/3d-secure/other-3ds-flows/authentication-only/
-            await checkoutApi.setPaymentMethod({
-              code,
-              additional_data: [
-                { key: 'state', value: componentStateJson },
-                { key: 'authenticationNotRequired', value: 'true' },
-              ],
-            });
-            // Fall through to placeOrder — no 3DS required, authorize directly
-          } else if (
-            preAuthResult?.resultCode !== 'Authorised'
-            && preAuthResult?.resultCode !== 'AuthenticationFinished'
-            && preAuthResult?.resultCode !== 'Pending'
-          ) {
-            // Pre-auth refused or errored
-            throw new Error(`Pre-auth failed: ${preAuthResult?.resultCode}`);
-          } else {
-            // Frictionless pre-auth (Authorized / Pending):
-            // Use the pre-captured componentStateJson so the backend can build
-            // the full /payments request.
-            await checkoutApi.setPaymentMethod({
-              code,
-              additional_data: [{ key: 'state', value: componentStateJson }],
-            });
-          }
-        }
       }
-      // Place order — only reached after successful auth (or non-scheme methods)
+      // Place order
       // eslint-disable-next-line no-console
       console.info(`[placeOrder] Starting placeOrder for cartId: ${cartId}`);
       // eslint-disable-next-line no-console
@@ -577,45 +357,10 @@ export default async function decorate(block) {
           placeOrderError,
         );
         throw placeOrderError;
-      } finally {
-        // Clear the flag so onPaymentCompleted is not permanently disabled.
-        setHandlePlaceOrderActive(false);
       }
     } catch (error) {
       // eslint-disable-next-line no-console
       console.error('[handlePlaceOrder] Caught error:', error);
-      if (error.message === '3DS2 cancelled by user') {
-        // User dismissed the pre-auth modal — reset silently, no order created
-        // eslint-disable-next-line no-console
-        console.info('[handlePlaceOrder] 3DS2 cancelled by user');
-        setHandlePlaceOrderActive(false);
-        resetPlacingOrderState();
-        placingOrder = false;
-        removeOverlaySpinner(loaderRef, $loader);
-        return;
-      }
-      if (
-        error.message?.startsWith(
-          '3DS2 authentication was not completed successfully',
-        )
-      ) {
-        // Bank refused the pre-auth challenge — no order was created, cart is intact.
-        // Show a user-friendly decline message instead of the generic dropin error.
-        // eslint-disable-next-line no-console
-        console.info('[handlePlaceOrder] 3DS2 authentication failed');
-        setHandlePlaceOrderActive(false);
-        resetPlacingOrderState();
-        placingOrder = false;
-        removeOverlaySpinner(loaderRef, $loader);
-        showError(
-          document.body,
-          'We\'re sorry, your payment was declined. Please try again or use a different payment method.',
-        );
-        return;
-      }
-      // eslint-disable-next-line no-console
-      console.error('[handlePlaceOrder] Unhandled error:', error);
-      setHandlePlaceOrderActive(false);
       placingOrder = false;
       removeOverlaySpinner(loaderRef, $loader);
       throw error;
@@ -810,6 +555,29 @@ export default async function decorate(block) {
     $billingForm.style.display = isBillToShipping ? 'none' : 'block';
   }
 
+  /**
+   * The payment for a placed order did not go through. Rebuild the cart (unless the
+   * backend already did), and send the shopper back to checkout.
+   * @param {Object} orderData - The placed order
+   * @param {string} resultCode - The failed or abandoned result
+   * @param {Object} [options]
+   * @param {boolean} [options.recover=true] - Whether to call recover-cart
+   */
+  async function declineAndReturnToCheckout(orderData, resultCode, { recover = true } = {}) {
+    // Remove loader before recovery — we will redirect back to checkout
+    removeOverlaySpinner(loaderRef, $loader);
+    placingOrder = false;
+    resetPlacingOrderState();
+    await returnToCheckoutAfterDecline(orderData, recover ? () => {
+      console.info('[handleOrderPlaced] TRIGGERING RECOVERY - calling recoverCart');
+      return recoverCart(orderData.number, orderData.email, resultCode, {
+        orderToken: orderData.token,
+        orderId: orderData.id,
+        comment: `Payment declined by Adyen: ${resultCode}`,
+      });
+    } : undefined);
+  }
+
   async function handleOrderPlaced(orderData) {
     console.info('[handleOrderPlaced] Called with orderData:', {
       number: orderData?.number,
@@ -847,12 +615,16 @@ export default async function decorate(block) {
       // orderData.token is the Commerce order token for this specific order — the same anchor
       // already sent to recover-cart. Guest orders carry it; authenticated orders do not, and
       // the backend binds those to the account instead.
-      fetchOrderResult(
-        orderData.number,
-        orderData.email,
-        getPlacedOrderCartId(),
-        orderData.token,
-      );
+      // A component's own submit (wallet sheet, pay button) already read the result for this
+      // order before emitting order/placed; it is reused rather than fetched a second time.
+      if (getPaymentResultSync()?.orderNumber !== orderData.number) {
+        fetchOrderResult(
+          orderData.number,
+          orderData.email,
+          getPlacedOrderCartId(),
+          orderData.token,
+        );
+      }
       const result = await getPaymentResult();
 
       console.info('[handleOrderPlaced] Payment result received:', {
@@ -877,98 +649,11 @@ export default async function decorate(block) {
         && !result.newCartId,
       });
 
-      if (
-        result?.resultCode
-        && FAILURE_RESULT_CODES.includes(result.resultCode)
-        && !result.newCartId
-      ) {
-        console.info('[handleOrderPlaced] TRIGGERING RECOVERY - calling recoverCart');
-        // Remove loader before recovery — we will redirect back to checkout
-        removeOverlaySpinner(loaderRef, $loader);
-        await recoverCart(
-          orderData.number,
-          orderData.email,
-          result.resultCode,
-          {
-            orderToken: orderData.token,
-            orderId: orderData.id,
-            comment: `Payment declined by Adyen: ${result.resultCode}`,
-          },
-        );
-        console.info('[handleOrderPlaced] Recovery completed, redirecting to /checkout');
-        // After recovery, redirect to /checkout for retry.
-        // Persist the error message so it survives the page reload and is
-        // displayed to the customer on the /checkout page.
-        const declineMessage = "We're sorry, your payment was declined. Please try again or use a different payment method.";
-        try {
-          sessionStorage.setItem(STORAGE_KEYS.PAYMENT_ERROR, declineMessage);
-          // Persist guest email and name so they can be pre-filled after redirect.
-          // Use orderData directly instead of getCheckoutDataSnapshot() to avoid a
-          // race condition: by the time this code runs, cart/reset (emitted by
-          // placeOrder alongside order/placed) has caused checkout/initialized to
-          // fire with the new empty cart, overwriting checkoutData with email:"".
-          // orderData is the immutable placed-order payload and always carries the
-          // correct guest email and billing address.
-          if (orderData.email) {
-            sessionStorage.setItem(STORAGE_KEYS.GUEST_EMAIL, orderData.email);
-          }
-          const billingAddr = orderData.billingAddress;
-          if (billingAddr?.firstName) {
-            sessionStorage.setItem(
-              STORAGE_KEYS.GUEST_FIRSTNAME,
-              billingAddr.firstName,
-            );
-          }
-          if (billingAddr?.lastName) {
-            sessionStorage.setItem(
-              STORAGE_KEYS.GUEST_LASTNAME,
-              billingAddr.lastName,
-            );
-          }
-        } catch {
-          /* ignore */
-        }
-        placingOrder = false;
-        resetPlacingOrderState();
-        window.location.href = '/checkout';
-        return;
-      }
-
-      // If the backend already recovered the cart and returned a newCartId directly
-      // in the /order-result response, the block above was skipped (condition requires
-      // !result.newCartId). We still need to persist guest fields and redirect for retry.
-      if (
-        result?.resultCode
-        && FAILURE_RESULT_CODES.includes(result.resultCode)
-        && result.newCartId
-      ) {
-        // Remove loader before redirecting back to checkout on error
-        removeOverlaySpinner(loaderRef, $loader);
-        const declineMessage = "We're sorry, your payment was declined. Please try again or use a different payment method.";
-        try {
-          sessionStorage.setItem(STORAGE_KEYS.PAYMENT_ERROR, declineMessage);
-          if (orderData.email) {
-            sessionStorage.setItem(STORAGE_KEYS.GUEST_EMAIL, orderData.email);
-          }
-          const billingAddrRecovered = orderData.billingAddress;
-          if (billingAddrRecovered?.firstName) {
-            sessionStorage.setItem(
-              STORAGE_KEYS.GUEST_FIRSTNAME,
-              billingAddrRecovered.firstName,
-            );
-          }
-          if (billingAddrRecovered?.lastName) {
-            sessionStorage.setItem(
-              STORAGE_KEYS.GUEST_LASTNAME,
-              billingAddrRecovered.lastName,
-            );
-          }
-        } catch {
-          /* ignore */
-        }
-        placingOrder = false;
-        resetPlacingOrderState();
-        window.location.href = '/checkout';
+      if (result?.resultCode && FAILURE_RESULT_CODES.includes(result.resultCode)) {
+        await declineAndReturnToCheckout(orderData, result.resultCode, {
+          // The backend may already have recovered the cart and returned its id.
+          recover: !result.newCartId,
+        });
         return;
       }
 
@@ -1027,16 +712,15 @@ export default async function decorate(block) {
                 // Do NOT call removeOverlaySpinner here.
               },
               onDismiss: () => {
-                console.info('[handleOrderPlaced] 3DS Modal onDismiss - user closed or error occurred');
+                console.info('[handleOrderPlaced] 3DS Modal onDismiss - shopper closed the modal');
                 if (!subscriptionDone) {
                   subscriptionDone = true;
                   subscription.off();
                 }
                 clearPendingOrderData();
-                resetPlacingOrderState();
-                // Keep loader visible when modal closes — page will redirect to
-                // success or display error on next order/placed event.
-                // Do NOT call removeOverlaySpinner here.
+                // The order exists but its payment was never authorised: cancel it and
+                // give the shopper their cart back, as for a declined payment.
+                declineAndReturnToCheckout(orderData, 'Cancelled');
               },
             },
           );

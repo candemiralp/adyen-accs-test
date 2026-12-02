@@ -24,9 +24,6 @@ jest.mock('../handlers.js', () => ({
   manualSubmit: jest.fn(),
   createDefaultOnSubmit: jest.fn(),
   createDefaultOnAdditionalDetails: jest.fn(),
-  createDefaultOnPaymentCompleted: jest.fn(),
-  waitForOnSubmitResult: jest.fn(),
-  setHandlePlaceOrderActive: jest.fn(),
 }));
 jest.mock('../config.js', () => ({
   getBackendIntegrationUrl: jest.fn(() => 'https://backend.example.com/api/v1/web/adyen/'),
@@ -127,10 +124,7 @@ describe('recoverCart', () => {
 
 describe('resumePendingRecovery', () => {
   function seedPending(extra = {}) {
-    window.sessionStorage.setItem(
-      STORAGE_KEYS.PENDING_RECOVERY,
-      JSON.stringify({ ...PENDING, ...extra }),
-    );
+    window.sessionStorage.setItem(STORAGE_KEYS.PENDING_RECOVERY, JSON.stringify({ ...PENDING, ...extra }));
   }
 
   it('does nothing when no recovery is pending', async () => {

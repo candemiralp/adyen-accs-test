@@ -17,7 +17,7 @@ const consoleMethods = ['debug', 'info', 'log', 'warn', 'error'];
 
 function everythingLogged() {
   return consoleMethods
-    .flatMap((method) => console[method].mock.calls) // eslint-disable-line no-console
+    .flatMap((method) => console[method].mock.calls)
     .map((args) => JSON.stringify(args))
     .join('\n');
 }

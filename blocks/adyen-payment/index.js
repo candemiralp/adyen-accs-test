@@ -19,6 +19,7 @@ import { loadCSS } from '../../scripts/aem.js';
 
 import { formatAmount, getAdyenCheckoutFactory, loadAdyenWebSDK } from './utils.js';
 import { adyenFetch } from '../../scripts/adyen-auth.js';
+import { requestOrderResult } from './order-result.js';
 import { getUserTokenCookie } from '../../scripts/initializers/index.js';
 import { rootLink, CUSTOMER_LOGIN_PATH } from '../../scripts/commerce.js';
 
@@ -34,13 +35,9 @@ import {
   getCheckoutAttemptId,
   getPaymentResult,
   getPaymentResultSync,
-  getCompletedPaymentResultForCart,
   getPendingOrderData,
   setPendingOrderData,
   getPreviousOrderData,
-  setRedirectPaymentCode,
-  getRedirectPaymentCode,
-  clearRedirectPaymentCode,
   setExtraPaymentParams,
   getExtraPaymentParams,
   setPlacedOrderCartId,
@@ -61,9 +58,6 @@ import {
   manualSubmit,
   createDefaultOnSubmit,
   createDefaultOnAdditionalDetails,
-  createDefaultOnPaymentCompleted,
-  waitForOnSubmitResult,
-  setHandlePlaceOrderActive,
 } from './handlers.js';
 
 import {
@@ -79,7 +73,6 @@ export {
   setPaymentResult,
   getPaymentResult,
   getPaymentResultSync,
-  getCompletedPaymentResultForCart,
   clearPaymentResult,
   setPendingOrderData,
   getPendingOrderData,
@@ -90,9 +83,6 @@ export {
   clearCheckoutAttemptId,
   setPaymentResultFetchPromise,
   getPreviousOrderData, // deprecated, use getPaymentResult instead
-  setRedirectPaymentCode,
-  getRedirectPaymentCode,
-  clearRedirectPaymentCode,
   setExtraPaymentParams,
   getExtraPaymentParams,
   setPlacedOrderCartId,
@@ -100,9 +90,6 @@ export {
   setCheckoutFormsValidator,
   validateCheckoutForms,
 };
-
-// Re-export handler utilities
-export { waitForOnSubmitResult, setHandlePlaceOrderActive };
 
 // Re-export config functions
 export {
@@ -118,7 +105,6 @@ export {
   manualSubmit,
   createDefaultOnSubmit,
   createDefaultOnAdditionalDetails,
-  createDefaultOnPaymentCompleted,
 };
 
 // ============================================================================
@@ -134,14 +120,8 @@ let AdyenCheckoutInstance = null;
 let scope;
 let isUserAuthenticated = false; // Track authenticated status from auth/authenticated event
 
-/** @returns {Object|null} The current cart data (populated after cart/data event) */
-export const getCartDataSnapshot = () => cartData;
-
 /** @returns {Object|null} The current checkout data (populated after checkout/initialized event) */
 export const getCheckoutDataSnapshot = () => checkoutData;
-
-/** @returns {string} The current store view scope code */
-export const getScopeCode = () => scope || '';
 
 // Track initialization state
 let initPromise = null;
@@ -213,7 +193,7 @@ export async function mountNative3DSComponent(
   _orderData,
   options = {},
 ) {
-  const { onDismiss, onComplete, onMounted } = options;
+  const { onDismiss, onMounted } = options;
 
   // Guard against duplicate overlays — call prior teardown if one exists
   const existing = document.querySelector('.adyen-3ds-overlay');
@@ -264,8 +244,6 @@ export async function mountNative3DSComponent(
   }
 
   overlay.__teardown = teardown;
-  // Store onComplete so createDefaultOnAdditionalDetails can signal pre-auth success
-  overlay.__onComplete = typeof onComplete === 'function' ? onComplete : null;
 
   document.body.style.overflow = 'hidden';
 
@@ -316,7 +294,6 @@ export async function mountNative3DSComponent(
 export function fetchOrderResult(incrementId, email, passedCartId, orderToken) {
   const fetchPromise = (async () => {
     const backendUrl = getBackendIntegrationUrl(checkoutData);
-    const endpoint = `${backendUrl.replace(/\/$/, '')}/order-result`;
     // Use passed cartId if provided, otherwise get from sessionStorage.
     // Note: passedCartId should be provided when called from handleOrderPlaced,
     // since cart/reset has already cleared sessionStorage by that point.
@@ -330,25 +307,17 @@ export function fetchOrderResult(incrementId, email, passedCartId, orderToken) {
       cartId,
       passedCartId,
       hasOrderToken: !!orderToken,
-      endpoint,
+      backendUrl,
     });
 
-    const response = await adyenFetch(
-      endpoint,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          incrementId,
-          customerEmail: email,
-          cartId,
-          // Omitted rather than sent empty when absent: the backend treats a supplied token as a
-          // claim it must verify, so an empty string would be a claim that can never resolve.
-          ...(orderToken && { orderToken }),
-        }),
-      },
-      { backendUrl, cartId, isGuest: checkoutData.isGuest },
-    );
+    const response = await requestOrderResult({
+      backendUrl,
+      incrementId,
+      email,
+      cartId,
+      orderToken,
+      isGuest: checkoutData.isGuest,
+    });
 
     const result = await response.json();
 
@@ -587,127 +556,6 @@ export async function recoverCart(incrementId, email, resultCode, extra = {}) {
     console.error('[recoverCart] Recovery error:', err);
     return null;
   }
-}
-
-/**
- * Call the backend pre-auth-payments endpoint to perform authentication-only
- * 3DS2 verification before placing a Magento order.
- *
- * @param {Object} componentData - The Adyen component's .data (paymentMethod, browserInfo, etc.)
- * @param {Object} cart - Current cart data (id, total, items)
- * @param {Object} checkout - Current checkout data (email, billingAddress, etc.)
- * @param {string} [scopeCode] - Store view code
- * @returns {Promise<Object>} Adyen response { resultCode, action?, pspReference }
- */
-export async function fetchPreAuthPayment(
-  componentData,
-  cart,
-  checkout,
-  scopeCode,
-) {
-  console.debug('[FRONTEND-TRACE] fetchPreAuthPayment called with checkout data:', {
-    checkoutKeys: Object.keys(checkout),
-    checkoutEmail: checkout.email,
-    checkoutIsGuest: checkout.isGuest,
-    checkoutData: checkout,
-    cartId: cart?.id,
-    cartTotal: cart?.total,
-  });
-
-  const backendUrl = getBackendIntegrationUrl(checkout);
-  const endpoint = `${backendUrl.replace(/\/$/, '')}/pre-auth-payments`;
-
-  const amount = formatAmount(
-    cart.total?.includingTax?.value || 0,
-    cart.total?.includingTax?.currency || 'USD',
-  );
-
-  const billingAddress = checkout.billingAddress
-    ? {
-      country:
-          checkout.billingAddress.country?.code
-          || checkout.billingAddress.country
-          || '',
-      street: checkout.billingAddress.street?.[0] || '',
-      city: checkout.billingAddress.city || '',
-      stateOrProvince:
-          checkout.billingAddress.region?.code
-          || checkout.billingAddress.region
-          || '',
-      postalCode: checkout.billingAddress.postcode || '',
-      houseNumberOrName: '',
-    }
-    : undefined;
-
-  const deliveryAddress = checkout.shippingAddress
-    ? {
-      country:
-          checkout.shippingAddress.country?.code
-          || checkout.shippingAddress.country
-          || '',
-      street: checkout.shippingAddress.street?.[0] || '',
-      city: checkout.shippingAddress.city || '',
-      stateOrProvince:
-          checkout.shippingAddress.region?.code
-          || checkout.shippingAddress.region
-          || '',
-      postalCode: checkout.shippingAddress.postcode || '',
-      houseNumberOrName: '',
-    }
-    : undefined;
-
-  const shopperName = checkout.billingAddress?.firstname && checkout.billingAddress?.lastname
-    ? {
-      firstName: checkout.billingAddress.firstname,
-      lastName: checkout.billingAddress.lastname,
-    }
-    : undefined;
-
-  const paymentRequest = {
-    ...componentData,
-    amount,
-    reference: cart.id,
-    shopperEmail: checkout.email,
-    shopperName,
-    shopperLocale:
-      checkout.locale
-      || (navigator.language?.startsWith('en-') ? 'en-US' : navigator.language)
-      || 'en-US',
-    billingAddress,
-    deliveryAddress,
-    origin: window.location.origin,
-    countryCode: billingAddress?.country,
-  };
-
-  const requestBody = {
-    paymentRequest,
-    cartId: cart.id,
-    isGuest: String(checkout.isGuest ?? true),
-    scope: scopeCode || '',
-  };
-
-  console.debug('[FRONTEND-TRACE] About to send pre-auth-payments request:', {
-    endpoint,
-    requestBody,
-    paymentRequestKeys: Object.keys(paymentRequest),
-    paymentRequest,
-  });
-
-  const response = await adyenFetch(
-    endpoint,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody),
-    },
-    { backendUrl, cartId: cart.id, isGuest: checkout.isGuest ?? true },
-  );
-
-  if (!response.ok) {
-    throw new Error(`pre-auth-payments failed: ${response.status}`);
-  }
-
-  return response.json();
 }
 
 /**
@@ -1125,27 +973,8 @@ async function tryInitialize() {
           getCheckoutData: () => checkoutData,
         },
       ),
-      onPaymentCompleted: createDefaultOnPaymentCompleted(
-        backendUrl,
-        () => cartData,
-        {
-          recoverCartFn: recoverCart,
-          getCheckoutData: () => checkoutData,
-        },
-      ),
       onPaymentFailed: (result) => {
         console.debug('Payment failed:', result);
-        // If a pre-auth 3DS2 modal is open, close it and signal failure to the
-        // waiting handlePlaceOrder Promise.  The SDK fires onPaymentFailed
-        // (instead of onAdditionalDetails) when the challenge is refused by
-        // the bank, so without this the overlay would stay open indefinitely.
-        const overlay3ds = document.querySelector('.adyen-3ds-overlay');
-        if (overlay3ds?.__onComplete) {
-          const cb = overlay3ds.__onComplete;
-          overlay3ds.__onComplete = null;
-          overlay3ds.__teardown?.();
-          cb({ resultCode: result?.resultCode || 'Refused' });
-        }
         // Post-order 3DS2 refusals are already fully handled by onAdditionalDetails
         // (modal closed, error shown, pendingOrderData cleared).  The SDK fires
         // onPaymentFailed as well, but calling component.props.onError here would
@@ -1371,27 +1200,8 @@ async function updateCheckoutInstance() {
           getCheckoutData: () => checkoutData,
         },
       ),
-      onPaymentCompleted: createDefaultOnPaymentCompleted(
-        backendUrl,
-        () => cartData,
-        {
-          recoverCartFn: recoverCart,
-          getCheckoutData: () => checkoutData,
-        },
-      ),
       onPaymentFailed: (result) => {
         console.debug('Payment failed:', result);
-        // If a pre-auth 3DS2 modal is open, close it and signal failure to the
-        // waiting handlePlaceOrder Promise.  The SDK fires onPaymentFailed
-        // (instead of onAdditionalDetails) when the challenge is refused by
-        // the bank, so without this the overlay would stay open indefinitely.
-        const overlay3ds = document.querySelector('.adyen-3ds-overlay');
-        if (overlay3ds?.__onComplete) {
-          const cb = overlay3ds.__onComplete;
-          overlay3ds.__onComplete = null;
-          overlay3ds.__teardown?.();
-          cb({ resultCode: result?.resultCode || 'Refused' });
-        }
         // Post-order 3DS2 refusals are already fully handled by onAdditionalDetails
         // (modal closed, error shown, pendingOrderData cleared).  The SDK fires
         // onPaymentFailed as well, but calling component.props.onError here would
