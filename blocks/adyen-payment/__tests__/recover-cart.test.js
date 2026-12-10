@@ -24,9 +24,6 @@ jest.mock('../handlers.js', () => ({
   manualSubmit: jest.fn(),
   createDefaultOnSubmit: jest.fn(),
   createDefaultOnAdditionalDetails: jest.fn(),
-  createDefaultOnPaymentCompleted: jest.fn(),
-  waitForOnSubmitResult: jest.fn(),
-  setHandlePlaceOrderActive: jest.fn(),
 }));
 jest.mock('../config.js', () => ({
   getBackendIntegrationUrl: jest.fn(() => 'https://backend.example.com/api/v1/web/adyen/'),

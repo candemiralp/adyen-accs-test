@@ -8,9 +8,11 @@ The `adyen-payment/` directory is the singleton shared by every Adyen payment bl
 |---|---|
 | `index.js` | Public API facade — singleton `AdyenCheckout` instance, event wiring, re-exports |
 | `config.js` | Config fetching and builders |
-| `handlers.js` | Payment lifecycle callbacks (onSubmit, onAdditionalDetails, onPaymentCompleted) |
+| `handlers.js` | Payment lifecycle callbacks (onSubmit, onAdditionalDetails, manualSubmit) |
 | `state.js` | In-memory state store (payment result, pending order, checkout attempt IDs) |
 | `storage.js` | localStorage abstraction with TTL support |
+| `order-result.js` | Reads the backend's recorded payment result for a placed order (`order-result`) |
+| `decline.js` | Returns the shopper to checkout after a declined or abandoned payment for a placed order |
 | `utils.js` | Pure utility functions and UI helpers |
 | `adyen-payment.css` | Shared styles (3DS overlay modal) |
 
@@ -25,15 +27,12 @@ The `adyen-payment/` directory is the singleton shared by every Adyen payment bl
 | `getAdyenCheckout()` | Returns a `Promise` resolving to the shared `AdyenCheckoutInstance`. Awaited by every payment block. |
 | `getAdyenConfiguration()` | Returns the current Adyen checkout configuration object. |
 | `isCustomerLoggedIn()` | Returns `true` if a shopper is logged in (used by Cards block for `enableStoreDetails`). |
-| `triggerPlaceOrder()` | Programmatically clicks the Commerce "Place Order" button (used by Google Pay). |
+| `triggerPlaceOrder()` | Programmatically clicks the Commerce "Place Order" button. Not used by the bundled blocks. |
 | `fetchOrderResult(backendUrl, pendingOrder)` | Calls `{backendUrl}order-result` to fetch a pending order's final payment result after a redirect. |
-| `fetchPreAuthPayment(baseUrl, body)` | Calls `{baseUrl}pre-auth-payments` with `authenticationOnly: true` before order creation. |
-| `mountNative3DSComponent(action, options)` | Opens `.adyen-3ds-overlay` modal and mounts `createFromAction(action)`. Stores `options.onComplete` as `overlay.__onComplete`. |
+| `mountNative3DSComponent(action, orderData, options)` | Opens the `.adyen-3ds-overlay` modal and mounts `createFromAction(action)` for a placed order's 3DS2 action. `options.onMounted` fires once the modal is in the DOM; `options.onDismiss` fires when the shopper closes it (the checkout block then cancels the order and recovers the cart). |
 | `registerBeforeCheckoutUpdate(callback)` | Registers a callback that runs (and must resolve) before the checkout instance is updated. Used by the Cards block to prevent race conditions during 3DS. |
-| `getCartDataSnapshot()` | Returns the current `cartData` snapshot. |
 | `getCheckoutDataSnapshot()` | Returns the current `checkoutData` snapshot. |
-| `getScopeCode()` | Returns the current scope code from store config. |
-| `recoverCart(incrementId, email, resultCode)` | POSTs to `{backendUrl}recover-cart` to provision a new Commerce cart after a 3DS2 payment decline. Writes the new masked cart token to the `DROPIN__CART__CART-ID` cookie. Returns the new cart ID string, or `null` on failure. |
+| `recoverCart(incrementId, email, resultCode)` | POSTs to `{backendUrl}recover-cart` to provision a new Commerce cart after a declined or abandoned payment. Writes the new masked cart token to the `DROPIN__CART__CART-ID` cookie. Returns the new cart ID string, or `null` on failure. |
 | `saveInstanceSnapshot()` | Serialises `publicConfig`, `staticConfig`, `paymentMethodsResponse`, `amount`, and tracked state values to `localStorage` under `STORAGE_KEYS.INSTANCE_SNAPSHOT`. |
 | `clearInstanceSnapshot()` | Removes the stored instance snapshot from `localStorage`. |
 | `restoreFromSnapshot()` | Restores the Adyen checkout instance from a previously saved snapshot without requiring `cartData` or `checkoutData`. Returns `Promise<boolean>` — `true` if restored, `false` if no snapshot found. |
@@ -70,9 +69,8 @@ The `adyen-payment/` directory is the singleton shared by every Adyen payment bl
 
 | Export | Description |
 |---|---|
-| `createDefaultOnSubmit(baseUrl, getCartData, getCheckoutData, scope)` | Factory returning an `onSubmit` callback. Used by all blocks except Cards. Posts to `{backendUrl}payments` and stores `checkoutAttemptId` + `lineItems` in the request body. |
-| `createDefaultOnAdditionalDetails(baseUrl, getCartData, recoverCartFn = null, options = {})` | Factory returning an `onAdditionalDetails` callback. Posts to `{backendUrl}payments-details`. On terminal failure codes (`FAILURE_RESULT_CODES = ['Refused', 'Error', 'Cancelled']`): cancels the Magento order, calls `recoverCartFn(incrementId, email, resultCode)` (if provided), fires `options.onRecoveryStart`, and redirects to `/checkout`. In **pre-auth mode** (when `overlay.__onComplete` is set): only tears down the modal and calls the callback on terminal result codes; intermediate chained actions are forwarded via `actions.resolve({ action })` so the SDK mounts the next step inside the existing modal. |
-| `createDefaultOnPaymentCompleted(baseUrl, getCartData, options = {})` | Factory returning an `onPaymentCompleted` callback. Used by wallet methods (PayPal, Apple Pay). Places the order on `Authorised`; on decline (`Refused`, `Error`, `Cancelled`) calls `options.recoverCartFn` (if provided) for cart recovery, persists the decline message and guest fields to sessionStorage, calls `onError`, and redirects to `/checkout`. On `placeOrder` failure calls `refund-or-cancel` and `onError`. |
+| `createDefaultOnSubmit(baseUrl, getCartData, getCheckoutData, scope)` | Factory returning an `onSubmit` callback, used when a component submits itself (Google Pay / Apple Pay sheet, BACS / ACH pay button). For every method except PayPal it places the order first: saves the component state with `setPaymentMethod`, calls `placeOrder`, reads `order-result`, resolves the SDK with the recorded `resultCode` (never its `action`), and emits `order/placed` so the checkout block shows the success page, the 3DS modal or recovers the cart. The order-placement webhook does the authorisation. PayPal alone still posts to `{backendUrl}payments`, which accepts PayPal only. |
+| `createDefaultOnAdditionalDetails(baseUrl, getCartData, recoverCartFn = null, options = {})` | Factory returning an `onAdditionalDetails` callback. Posts to `{backendUrl}payments-details`. On terminal failure codes (`FAILURE_RESULT_CODES = ['Refused', 'Error', 'Cancelled']`): cancels the Magento order, calls `recoverCartFn(incrementId, email, resultCode)` (if provided), fires `options.onRecoveryStart`, and redirects to `/checkout`. Chained 3DS2 actions are forwarded via `actions.resolve({ action })` so the SDK mounts the next step inside the existing modal. With no pending order (PayPal), it places the order after a successful result; if `placeOrder` fails the authorisation is left for Adyen to expire. |
 | `manualSubmit(state, component, actions)` | Used by the Cards block. Validates Commerce checkout forms, calls `setPaymentMethod`, then resolves with `{ resultCode: 'Backend' }` to hand off to the OOPE webhook. |
 
 ---
@@ -175,10 +173,10 @@ The shared module has dedicated Cypress unit-style spec files. All module logic 
 | Spec file | Suites | Coverage |
 |---|---|---|
 | `verifyAdyenUtils.spec.js` | 26 | All functions in `utils.js` — 106 tests; includes `callIfFunction`, `debounce`, `showLoading`/`hideLoading`, `commerceToAdyenShippingAddress`, `isNative3DSAction`, `getBrowserInfo`, `getAdyenCDNLogoUrl`, `loadAdyenWebSDK` |
-| `verifyAdyenState.spec.js` | 10 | All functions in `state.js` — 31 tests; includes `setRedirectPaymentCode`/`getRedirectPaymentCode`/`clearRedirectPaymentCode`, `setActiveComponent`/`getActiveComponent`, `setPaymentResultFetchPromise`/`getPaymentResultFetchPromise` |
+| `verifyAdyenState.spec.js` | 11 | All functions in `state.js` — 32 tests; includes `setActiveComponent`/`getActiveComponent`, `setPaymentResultFetchPromise`/`getPaymentResultFetchPromise` |
 | `verifyAdyenStorage.spec.js` | 9 | All functions in `storage.js` — 15 tests |
 | `verifyAdyenConfig.spec.js` | 13 | All functions in `config.js` — 17 tests |
-| `verifyAdyenHandlers.spec.js` | 25 | All factory functions in `handlers.js` — 41 tests; includes wallet decline cart recovery, guest fields to sessionStorage on wallet decline, client-side `placeOrder` GraphQL error → `refund-or-cancel`, server-side Pending/Received clears pending order, client-side Pending calls `placeOrder`, client-side Authorised, chained native 3DS resolve, guest email/name to sessionStorage, post-order chained `threeDS2` action resolves with action, `createDefaultOnPaymentCompleted` cartId guard (no recovery when cartId absent) |
+| `verifyAdyenHandlers.spec.js` | 17 | Inline copies of the `onSubmit` and `onAdditionalDetails` handlers — 25 tests; includes HTTP and missing-`resultCode` errors, server-side Pending/Received clears pending order, client-side (PayPal) Authorised and Pending call `placeOrder`, decline cart recovery, guest email/name to sessionStorage, post-order chained `threeDS2` action resolves with action |
 | `verifyAdyenIndex.spec.js` | 9 | `index.js` shared utilities — 38 tests; `mountNative3DSComponent` (modal DOM structure, `onMounted` callback, close button teardown+`onDismiss`, duplicate overlay guard), `recoverCart` (HTTP error returns null, extra fields forwarded, `DROPIN__CART__CART-ID` cookie on newCartId), `saveInstanceSnapshot`/`clearInstanceSnapshot` localStorage round-trip, `restoreFromSnapshot` returns false when no snapshot |
 | `verifyAdyenManualSubmit.spec.js` | 5 | `manualSubmit` form-validation paths in `handlers.js` — 5 tests; login/shipping/billing form invalid (submit blocked), no shipping method selected (blocked), happy path (`setPaymentMethod` called + `actions.resolve('Backend')`) |
 | `verifyAdyenCommerceCheckout.spec.js` | 16 | `commerce-checkout.js`: `isPaymentErrorRecovery` flag, `handleAuthenticated` first-call skip + reload guard, `firstAuthEventReceived` guard (Suite 16), `showPersistedPaymentError` IIFE (banner injection, attributes, text, sessionStorage clear), `setRecoveryStartCallback` (register/unregister/replace), `handleOrderPlaced` guest field persistence (!newCartId + newCartId paths), `restoreGuestFields` IIFE, `handleCheckoutUpdated` restore path — 41 tests |

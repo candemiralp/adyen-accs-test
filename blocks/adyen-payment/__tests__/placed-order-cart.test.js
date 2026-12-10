@@ -6,13 +6,9 @@
 
 import { placeOrder } from '@dropins/storefront-order/api.js';
 import { adyenFetch } from '../../../scripts/adyen-auth.js';
-import {
-  createDefaultOnAdditionalDetails,
-  createDefaultOnPaymentCompleted,
-} from '../handlers.js';
+import { createDefaultOnAdditionalDetails } from '../handlers.js';
 import {
   getPlacedOrderCartId,
-  setPaymentResult,
   setPlacedOrderCartId,
   clearPaymentResult,
 } from '../state.js';
@@ -50,17 +46,6 @@ beforeEach(() => {
 });
 
 describe('placed order cart', () => {
-  it('is recorded by onPaymentCompleted before it places the order (Google Pay, Apple Pay)', async () => {
-    setPaymentResult({ pspReference: 'PSP1', resultCode: 'Authorised', paymentMethod: { type: 'googlepay' } });
-    const onPaymentCompleted = createDefaultOnPaymentCompleted(BASE_URL, () => ({ id: CART_ID }));
-
-    await onPaymentCompleted({ resultCode: 'Authorised' }, { props: {} });
-
-    expect(placeOrder).toHaveBeenCalledWith(CART_ID);
-    expect(cartIdSeenByPlaceOrder).toBe(CART_ID);
-    expect(getPlacedOrderCartId()).toBe(CART_ID);
-  });
-
   it('is recorded by onAdditionalDetails before it places the order (PayPal)', async () => {
     adyenFetch.mockResolvedValue({
       ok: true,
@@ -75,5 +60,48 @@ describe('placed order cart', () => {
     expect(placeOrder).toHaveBeenCalledWith(CART_ID);
     expect(cartIdSeenByPlaceOrder).toBe(CART_ID);
     expect(actions.resolve).toHaveBeenCalled();
+  });
+
+  it('leaves the authorisation for Adyen to release, without a refund call, when placeOrder fails (PayPal)', async () => {
+    adyenFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ resultCode: 'Authorised', pspReference: 'PSP3', paymentMethod: { type: 'paypal' } }),
+    });
+    placeOrder.mockRejectedValue(new Error('Webhook failed'));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const onAdditionalDetails = createDefaultOnAdditionalDetails(BASE_URL, () => ({ id: CART_ID }));
+    const actions = { resolve: jest.fn(), reject: jest.fn() };
+    const component = { props: { onError: jest.fn() } };
+
+    await onAdditionalDetails({ data: { details: {}, paymentData: 'pd' } }, component, actions);
+
+    expect(adyenFetch).toHaveBeenCalledTimes(1);
+    expect(adyenFetch.mock.calls[0][0]).toBe(`${BASE_URL}payments-details`);
+    expect(actions.reject).toHaveBeenCalledWith(expect.stringContaining('released automatically'));
+    expect(component.props.onError).toHaveBeenCalled();
+  });
+
+  it('authenticates the 3DS2 payments-details call with the cart the order was placed from', async () => {
+    adyenFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ resultCode: 'Authorised', pspReference: 'PSP4' }),
+    });
+    setPlacedOrderCartId(CART_ID);
+    window.localStorage.setItem('adyen_pending_order', JSON.stringify(ORDER));
+    // placeOrder has reset the cart: the checkout now holds a new, empty one.
+    const onAdditionalDetails = createDefaultOnAdditionalDetails(BASE_URL, () => ({ id: 'new-empty-cart' }));
+
+    await onAdditionalDetails(
+      { data: { details: { threeDSResult: 'r' } } },
+      { props: {} },
+      { resolve: jest.fn(), reject: jest.fn() },
+    );
+
+    const [endpoint, init, authContext] = adyenFetch.mock.calls[0];
+    expect(endpoint).toBe(`${BASE_URL}payments-details`);
+    expect(JSON.parse(init.body).cartId).toBe(CART_ID);
+    expect(authContext).toMatchObject({ backendUrl: BASE_URL, cartId: CART_ID, isGuest: true });
   });
 });

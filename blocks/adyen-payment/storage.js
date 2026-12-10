@@ -19,11 +19,6 @@ export const STORAGE_KEYS = {
   GUEST_EMAIL: 'adyen_guest_email',
   GUEST_FIRSTNAME: 'adyen_guest_firstname',
   GUEST_LASTNAME: 'adyen_guest_lastname',
-  // Commerce payment method code for redirect-based flows (Klarna, Affirm, etc.)
-  // Set before component.submit() so redirect.js can use the exact registered code
-  // instead of reconstructing it from Adyen's paymentMethod.type (which lacks regional
-  // suffixes like _US and may not match Commerce's available_payment_methods).
-  REDIRECT_PAYMENT_CODE: 'adyen_redirect_payment_code',
   // A cart recovery the backend refused until the customer signs in (sessionStorage).
   // Replayed with the customer token once they are back on checkout signed in.
   PENDING_RECOVERY: 'adyen_pending_recovery',

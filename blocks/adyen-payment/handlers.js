@@ -4,7 +4,6 @@
  * Default handlers for Adyen payment flow:
  * - onSubmit: Initial payment submission
  * - onAdditionalDetails: 3DS2 challenge, redirect return
- * - onPaymentCompleted: Final payment completion
  */
 
 import { events } from '@dropins/tools/event-bus.js';
@@ -22,6 +21,7 @@ import {
   clearPendingOrderData,
   getCheckoutAttemptId,
   setPlacedOrderCartId,
+  getPlacedOrderCartId,
 } from './state.js';
 
 import { STORAGE_KEYS } from './storage.js';
@@ -34,6 +34,8 @@ import {
   showError,
 } from './utils.js';
 import { adyenFetch } from '../../scripts/adyen-auth.js';
+import { getUserTokenCookie } from '../../scripts/initializers/index.js';
+import { readOrderResult } from './order-result.js';
 
 /**
  * Convert boolean isGuest to string for backend compatibility
@@ -128,69 +130,78 @@ export async function manualSubmit(state, component, actions) {
 // ============================================================================
 
 /**
- * Flag indicating that handlePlaceOrder in commerce-checkout.js is currently
- * managing order placement for this payment. When true, createDefaultOnSubmit
- * resolves with 'Backend' so onPaymentCompleted does not also call placeOrder.
+ * Pay for a component's own submit (Google Pay / Apple Pay sheet, the BACS or ACH
+ * pay button, a redirect method's submit) by placing the Commerce order. The
+ * order-placement webhook authorises the payment with Adyen, so the browser never
+ * triggers an authorisation and no funds are held without an order.
  *
- * This is needed for Google Pay (and similar methods) on the checkout page where:
- * - The component-level onSubmit calls triggerPlaceOrder() (which triggers handlePlaceOrder)
- * - The checkout-instance-level createDefaultOnSubmit also fires and POSTs /payments
- * - Without this flag, onPaymentCompleted('Authorised') would call placeOrder a second time
+ * The SDK is resolved with the backend's recorded resultCode, never its action: a
+ * failed result fails the wallet sheet, anything else closes it. handleOrderPlaced
+ * then takes over through order/placed: success page, 3DS action, or cancelled-order
+ * recovery.
  *
- * Apple Pay and PayPal do NOT call triggerPlaceOrder — they rely on onPaymentCompleted
- * to place the order, so this flag must remain false for them.
+ * @param {Object} state - Adyen component state
+ * @param {Object} component - Adyen component instance
+ * @param {Object} actions - Adyen actions (resolve/reject)
+ * @param {Object} context
+ * @param {string} context.baseUrl - Backend integration URL
+ * @param {Object} context.cartData - Current cart data (validated by the caller)
+ * @param {Object} context.checkoutData - Current checkout data
  */
-let handlePlaceOrderActive = false;
+async function submitThroughOrderPlacement(state, component, actions, context) {
+  const { baseUrl, cartData, checkoutData } = context;
+  const { type } = state.data.paymentMethod;
+  const selectedCode = checkoutData?.selectedPaymentMethod?.code;
+  const code = selectedCode?.startsWith('adyen_') ? selectedCode : `adyen_${type}`;
 
-/**
- * Signal that handlePlaceOrder is now managing order placement.
- * Call before handlePlaceOrder begins; clear after placeOrder completes or errors.
- */
-export function setHandlePlaceOrderActive(active) {
-  handlePlaceOrderActive = active;
-}
+  let orderData;
+  try {
+    await checkoutApi.setPaymentMethod({
+      code,
+      additional_data: [{ key: 'state', value: JSON.stringify(state.data) }],
+    });
+    setPlacedOrderCartId(cartData.id);
+    orderData = await placeOrder(cartData.id);
+  } catch (error) {
+    // No order was placed, so nothing was authorised and the cart is unchanged.
+    console.debug('Place order error before authorisation:', error);
+    const errorMessage = 'An error occurred while placing your order. Please try again.';
+    if (component.props?.onError) {
+      component.props.onError(new Error(errorMessage));
+    }
+    actions.reject(errorMessage);
+    return;
+  }
 
-/**
- * Promise that resolves when createDefaultOnSubmit has stored a payment result
- * (i.e. called setPaymentResult). handlePlaceOrder awaits this so that the
- * preOrderPspReference is available before setPaymentMethod + placeOrder run.
- *
- * Scenario: Google Pay fires onSubmit on both the component (adyen-payment-googlepay.js,
- * which calls triggerPlaceOrder synchronously) and the checkout instance
- * (createDefaultOnSubmit, which POSTs /payments asynchronously). handlePlaceOrder
- * reads getPaymentResultSync() to get preOrderPspReference, but that value is only
- * populated after createDefaultOnSubmit's /payments call completes. Without waiting,
- * preOrderPspReference is null → process-order-payment calls /payments again with the
- * already-consumed Google Pay token → 422 → stored as resultCode: Error → spurious
- * cart recovery on the success page.
- */
-let onSubmitResolve = null;
-let onSubmitPromise = null;
-
-function resetOnSubmitPromise() {
-  onSubmitPromise = new Promise((resolve) => {
-    onSubmitResolve = resolve;
+  const result = await readOrderResult({
+    backendUrl: baseUrl,
+    incrementId: orderData.number,
+    email: orderData.email,
+    cartId: cartData.id,
+    orderToken: orderData.token,
+    isGuest: checkoutData?.isGuest,
   });
-}
 
-// Initialise once at module load so the promise is always available.
-resetOnSubmitPromise();
-
-/**
- * Wait for the current createDefaultOnSubmit invocation to complete (i.e. for
- * setPaymentResult to have been called). Resolves immediately if no submit is
- * currently in flight. Includes a safety timeout so handlePlaceOrder is never
- * blocked indefinitely (e.g. if the SDK fires onSubmit only on the component
- * and not on the instance).
- *
- * @param {number} [timeoutMs=8000] - Maximum ms to wait.
- * @returns {Promise<void>}
- */
-export function waitForOnSubmitResult(timeoutMs = 8000) {
-  const timeout = new Promise((resolve) => {
-    setTimeout(resolve, timeoutMs);
+  // Store the result for handleOrderPlaced, tagged with the order it belongs to so it is not
+  // fetched a second time. Only the payment method type is kept, never the component state,
+  // which carries the wallet token.
+  setPaymentResult({
+    paymentMethod: { type },
+    cartId: cartData.id,
+    ...(result && {
+      orderNumber: orderData.number,
+      pspReference: result.pspReference,
+      resultCode: result.resultCode,
+      action: result.action,
+      donationToken: result.donationToken,
+      newCartId: result.newCartId,
+      ...(result.paymentMethod?.type && { paymentMethod: result.paymentMethod }),
+    }),
   });
-  return Promise.race([onSubmitPromise, timeout]);
+
+  actions.resolve({ resultCode: result?.resultCode });
+
+  events.emit('order/placed', orderData);
 }
 
 /**
@@ -208,10 +219,6 @@ export function createDefaultOnSubmit(
   scope,
 ) {
   return async (state, component, actions) => {
-    // Arm a fresh promise so handlePlaceOrder (triggered by triggerPlaceOrder inside
-    // the component-level onSubmit) can await this invocation completing.
-    resetOnSubmitPromise();
-
     // Show loader to indicate payment processing
     const paymentMethodsContainer = document.querySelector('.checkout-payment-methods');
     paymentMethodsContainer?.classList.add('loading');
@@ -296,6 +303,15 @@ export function createDefaultOnSubmit(
         currency: cartData.total.includingTax.currency,
         itemCount: cartData.items?.length || 0,
       });
+
+      if (state.data?.paymentMethod?.type !== 'paypal') {
+        await submitThroughOrderPlacement(state, component, actions, {
+          baseUrl,
+          cartData,
+          checkoutData,
+        });
+        return;
+      }
 
       const shippingAddress = checkoutData?.shippingAddresses?.[0] || null;
 
@@ -446,38 +462,17 @@ export function createDefaultOnSubmit(
         stateData: state.data,
       });
 
-      // Signal handlePlaceOrder that the pspReference is now stored and available
-      // as preOrderPspReference. This unblocks the waitForOnSubmitResult() call
-      // in handlePlaceOrder so setPaymentMethod includes preOrderPspReference
-      // and process-order-payment can skip the /payments call.
-      if (onSubmitResolve) {
-        onSubmitResolve();
-        onSubmitResolve = null;
-      }
-      // If handlePlaceOrder (triggered by triggerPlaceOrder on the Place Order button)
-      // is managing order placement, resolve with 'Backend' so onPaymentCompleted is
-      // a no-op and does not call placeOrder a second time.
-      // For Apple Pay / PayPal (no Place Order button), handlePlaceOrderActive is false
-      // and the real resultCode is passed so onPaymentCompleted can place the order.
-      const resolveResultCode = handlePlaceOrderActive ? 'Backend' : result.resultCode;
       actions.resolve({
-        resultCode: resolveResultCode,
-        ...(resolveResultCode !== 'Backend' && {
-          action: result.action,
-          order: result.order,
-          donationToken: result.donationToken,
-          pspReference: result.pspReference,
-          paymentMethod: state.data?.paymentMethod,
-        }),
+        resultCode: result.resultCode,
+        action: result.action,
+        order: result.order,
+        donationToken: result.donationToken,
+        pspReference: result.pspReference,
+        paymentMethod: state.data?.paymentMethod,
       });
     } catch (error) {
       console.debug('Payment error:', error);
       const errorMessage = error.message || 'Payment failed. Please try again.';
-      // Resolve the promise even on failure so handlePlaceOrder is not blocked.
-      if (onSubmitResolve) {
-        onSubmitResolve();
-        onSubmitResolve = null;
-      }
       if (component.props?.onError) {
         component.props.onError(error);
       }
@@ -519,18 +514,26 @@ export function createDefaultOnAdditionalDetails(
       // Get current data at handler time
       const cartData = getCartData();
       const checkoutData = typeof getCheckoutData === 'function' ? getCheckoutData() : {};
+      // When the order already exists (3DS2 after placeOrder), placeOrder has reset the cart and
+      // the checkout data, so authenticate with the cart the order was placed from: the guest
+      // token is bound to it. The login cookie survives the reset, so it decides guest vs customer.
+      const orderPlaced = !!getPendingOrderData();
+      const authCartId = orderPlaced
+        ? getPlacedOrderCartId() || getPaymentResultSync()?.cartId || cartData?.id
+        : cartData?.id;
+      const authIsGuest = orderPlaced ? !getUserTokenCookie() : checkoutData?.isGuest || false;
       const res = await adyenFetch(`${baseUrl}payments-details`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          cartId: cartData?.id,
+          cartId: authCartId,
           details: state.data.details,
           paymentData: state.data.paymentData,
         }),
       }, {
         backendUrl: baseUrl,
-        cartId: cartData?.id,
-        isGuest: checkoutData?.isGuest || false,
+        cartId: authCartId,
+        isGuest: authIsGuest,
       });
 
       // Check for HTTP errors
@@ -551,7 +554,7 @@ export function createDefaultOnAdditionalDetails(
         console.debug('Payment details HTTP error:', res.status, errorMessage);
         // Tear down modal on HTTP errors (post-order flow).
         const httpErrOverlay = document.querySelector('.adyen-3ds-overlay');
-        if (httpErrOverlay?.__teardown && !httpErrOverlay.__onComplete) {
+        if (httpErrOverlay?.__teardown) {
           httpErrOverlay.__teardown();
         }
         if (component.props?.onError) {
@@ -579,74 +582,13 @@ export function createDefaultOnAdditionalDetails(
         const errorMessage = 'Invalid payment details response';
         // Tear down modal on invalid response (post-order flow).
         const invalidOverlay = document.querySelector('.adyen-3ds-overlay');
-        if (invalidOverlay?.__teardown && !invalidOverlay.__onComplete) {
+        if (invalidOverlay?.__teardown) {
           invalidOverlay.__teardown();
         }
         if (component.props?.onError) {
           component.props.onError(new Error(errorMessage));
         }
         actions.reject(errorMessage);
-        return;
-      }
-
-      // PRE-AUTH MODE: if the overlay has an __onComplete callback, this is a
-      // pre-auth 3DS2 flow (no order placed yet).
-      // Only tear down the modal and call the callback on TERMINAL result codes.
-      // Intermediate steps (e.g. fingerprint → ChallengeShopper) must let the SDK
-      // mount the next action inside the existing modal — don't consume __onComplete yet.
-      const TERMINAL_RESULT_CODES = [
-        'Authorised',
-        'AuthenticationFinished',
-        'Refused',
-        'Error',
-        'Cancelled',
-      ];
-      const overlay = document.querySelector('.adyen-3ds-overlay');
-      if (overlay?.__onComplete) {
-        if (TERMINAL_RESULT_CODES.includes(result.resultCode)) {
-          // Terminal result — close modal and resolve the Promise in handlePlaceOrder.
-          // Pass details + paymentData (the inputs to /payments/details) alongside the
-          // result so handlePlaceOrder can update additional_information before placing
-          // the order. This lets the Commerce webhook call /payments/details instead of
-          // a fresh /payments, which would otherwise re-trigger 3DS2.
-          const cb = overlay.__onComplete;
-          overlay.__onComplete = null; // consume once
-          if (overlay.__teardown) overlay.__teardown();
-          // Tell the SDK the action is complete so it does not re-render or re-fire
-          // onAdditionalDetails. Without this call the SDK component stays in a live
-          // state and can re-insert its DOM nodes, leaving .adyen-3ds-modal visible.
-          //
-          // Use the 'Backend' sentinel so that createDefaultOnPaymentCompleted (which
-          // fires next via the SDK's onPaymentCompleted) exits immediately without
-          // treating AuthenticationFinished as a decline. The pre-auth challenge flow
-          // is fully handled by handlePlaceOrder in commerce-checkout.js — there is
-          // nothing for onPaymentCompleted to do here.
-          actions.resolve({ resultCode: 'Backend' });
-          cb({
-            ...result,
-            details: state.data.details,
-            paymentData: state.data.paymentData,
-          });
-          return;
-        }
-        if (result.action && isNative3DSAction(result.action)) {
-          // Intermediate chained step (e.g. ChallengeShopper with a new action)
-          // Let the SDK mount the next step inside the existing modal.
-          // Keep __onComplete for the terminal call.
-          actions.resolve({
-            resultCode: result.resultCode,
-            action: result.action,
-          });
-          return;
-        }
-        // Pre-auth overlay is present, but we got a non-terminal, non-native result.
-        // Do NOT fall through to the normal flow (which would emit order/placed and
-        // replace the overlay). Reject to surface the unexpected state.
-        console.warn(
-          '[Adyen][onAdditionalDetails] pre-auth overlay present but unhandled result — rejecting',
-          result.resultCode,
-        );
-        actions.reject(`Unexpected pre-auth result: ${result.resultCode}`);
         return;
       }
 
@@ -808,21 +750,8 @@ export function createDefaultOnAdditionalDetails(
             'Place order error after additional details:',
             placeOrderError,
           );
-          // Try to refund/cancel the payment
-          const refundPayload = {
-            backendUrl: baseUrl,
-            cartId: cartData.id,
-            isGuest: checkoutData?.isGuest || false,
-          };
-          await adyenFetch(`${baseUrl}refund-or-cancel`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              cartId: cartData.id,
-              pspReference: paymentResultData?.pspReference,
-            }),
-          }, refundPayload);
-          const errorMessage = 'An error occurred while placing your order. Your payment has been refunded.';
+          // No order exists for this authorisation; Adyen releases it when it expires.
+          const errorMessage = 'An error occurred while placing your order. Any amount held on your account will be released automatically.';
           if (component.props?.onError) {
             component.props.onError(new Error(errorMessage));
           }
@@ -837,11 +766,9 @@ export function createDefaultOnAdditionalDetails(
           action: result.action,
         });
       } else {
-        // Payment isn't authorized — close the 3DS modal (post-order flow has no
-        // __onComplete; pre-auth flow already returned above at the terminal-code
-        // branch, so this else is only reached in the post-order path).
+        // Payment isn't authorized — close the 3DS modal.
         const refusedOverlay = document.querySelector('.adyen-3ds-overlay');
-        if (refusedOverlay?.__teardown && !refusedOverlay.__onComplete) {
+        if (refusedOverlay?.__teardown) {
           refusedOverlay.__teardown();
         }
 
@@ -962,7 +889,7 @@ export function createDefaultOnAdditionalDetails(
     } catch (error) {
       // On unexpected errors also tear down any open 3DS modal.
       const errorOverlay = document.querySelector('.adyen-3ds-overlay');
-      if (errorOverlay?.__teardown && !errorOverlay.__onComplete) {
+      if (errorOverlay?.__teardown) {
         errorOverlay.__teardown();
       }
       console.error('Additional details error:', error);
@@ -971,226 +898,6 @@ export function createDefaultOnAdditionalDetails(
         component.props.onError(error);
       }
       actions.reject(errorMessage);
-    }
-  };
-}
-
-// ============================================================================
-// DEFAULT ON PAYMENT COMPLETED
-// ============================================================================
-
-/**
- * Create default onPaymentCompleted handler.
- * Called when a client-side payment completes without going through onAdditionalDetails.
- *
- * @param {string} baseUrl - Backend integration URL
- * @param {Function} getCartData - Function that returns current cart data
- * @param {Object} [options={}] - Optional configuration
- * @param {Function|null} [options.recoverCartFn=null] - Called as
- *   recoverCartFn(incrementId, email, resultCode) to provision a fresh cart on decline.
- *   Required for wallet payments (Apple Pay) that place the order inside this handler
- *   (i.e. the order increment ID is known only after placeOrder resolves here).
- *   If null, cart recovery is skipped.
- * @param {Function} [options.getCheckoutData] - Returns current checkout data snapshot.
- *   Used to persist guest email/name for pre-filling after failure redirect.
- * @returns {Function}
- */
-export function createDefaultOnPaymentCompleted(baseUrl, getCartData, options = {}) {
-  const { recoverCartFn = null, getCheckoutData } = options;
-  return async (result, component) => {
-    if (result.resultCode === 'Backend') {
-      return;
-    }
-    if (
-      result.resultCode === 'Authorised'
-      || result.resultCode === 'Pending'
-      || result.resultCode === 'Received'
-    ) {
-      // Get current data at handler time
-      const cartData = getCartData();
-
-      // CLIENT-SIDE FLOW: Direct authorization without additional action
-      // Need to set payment method and place order
-      const paymentResultData = getPaymentResultSync();
-
-      // COMPREHENSIVE LOGGING: Capture all stored payment result data in onPaymentCompleted
-      console.debug('[Adyen] onPaymentCompleted - STORED Payment result data (full):', {
-        paymentResultDataKeys: paymentResultData ? Object.keys(paymentResultData) : [],
-        paymentResultDataFull: JSON.parse(JSON.stringify(paymentResultData)),
-        paymentMethod: paymentResultData?.paymentMethod,
-        stateData: paymentResultData?.stateData,
-        stateDataPaymentMethod: paymentResultData?.stateData?.paymentMethod,
-      });
-
-      // On wallet payment redirect-return flows (PayPal/ApplePay/GooglePay),
-      // cartData may not yet be populated via BroadcastChannel when this
-      // handler fires. Fall back to the cartId stored in paymentResultData
-      // (written during onSubmit) which survives page reloads via localStorage.
-      const cartId = cartData?.id ?? paymentResultData?.cartId;
-
-      if (!cartId) {
-        const errorMessage = 'Cart is no longer available. Please refresh the page and try again.';
-        console.error(
-          'createDefaultOnPaymentCompleted: cartData is null or missing id',
-        );
-        if (component.props?.onError) {
-          component.props.onError(new Error(errorMessage));
-        }
-        return;
-      }
-
-      // Extract payment method type with fallbacks for wallet methods
-      let paymentMethodType = paymentResultData?.paymentMethod?.type;
-      console.debug('[Adyen] onPaymentCompleted payment method extraction - attempt 1 (paymentMethod.type):', {
-        result: paymentMethodType,
-      });
-
-      if (!paymentMethodType && paymentResultData?.stateData?.paymentMethod?.type) {
-        paymentMethodType = paymentResultData.stateData.paymentMethod.type;
-        console.debug('[Adyen] onPaymentCompleted payment method extraction - attempt 2 (stateData.paymentMethod.type):', {
-          result: paymentMethodType,
-        });
-      }
-
-      if (!paymentMethodType && paymentResultData?.stateData?.type) {
-        paymentMethodType = paymentResultData.stateData.type;
-        console.debug('[Adyen] onPaymentCompleted payment method extraction - attempt 3 (stateData.type):', {
-          result: paymentMethodType,
-        });
-      }
-
-      const paymentMethodCode = paymentMethodType
-        ? `adyen_${paymentMethodType}`
-        : undefined;
-      console.debug('[Adyen] onPaymentCompleted final payment method for setPaymentMethod call', {
-        paymentMethodCode,
-        paymentMethodType,
-        isUndefined: paymentMethodCode === undefined,
-      });
-      // Build additional_data array, filtering out entries with undefined values
-      // because GraphQL type validation requires all key-value pairs to have values
-      const additionalData = [];
-      if (paymentResultData?.pspReference) {
-        additionalData.push({
-          key: 'pspReference',
-          value: paymentResultData.pspReference,
-        });
-        // Also set preOrderPspReference so process-order-payment recognizes that the
-        // payment was already authorized by the frontend /payments call and skips its
-        // own /payments attempt (which would fail with 422 "token already used").
-        additionalData.push({
-          key: 'preOrderPspReference',
-          value: paymentResultData.pspReference,
-        });
-      }
-      if (paymentResultData?.donationToken) {
-        additionalData.push({
-          key: 'donationToken',
-          value: paymentResultData.donationToken,
-        });
-      }
-      // For wallet payments (PayPal, Apple Pay, Google Pay), include the Adyen state
-      // so Commerce has the payment details for order placement verification
-      if (paymentResultData?.stateData) {
-        additionalData.push({
-          key: 'state',
-          value: JSON.stringify(paymentResultData.stateData),
-        });
-      }
-
-      if (result.code === 'Received' && result.action) {
-        additionalData.push({ key: 'additional_action', value: result.action });
-      }
-
-      await checkoutApi.setPaymentMethod({
-        code: paymentMethodCode,
-        additional_data: additionalData,
-      });
-
-      try {
-        setPlacedOrderCartId(cartId);
-        const orderData = await placeOrder(cartId);
-        events.emit('order/placed', orderData);
-      } catch (error) {
-        console.debug('Payment error:', error);
-        const checkoutSnapshot = typeof getCheckoutData === 'function' ? getCheckoutData() : {};
-        const refundAuthContext = {
-          backendUrl: baseUrl,
-          cartId,
-          isGuest: checkoutSnapshot?.isGuest || false,
-        };
-        await adyenFetch(`${baseUrl}refund-or-cancel`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            cartId,
-            pspReference: paymentResultData?.pspReference,
-          }),
-        }, refundAuthContext);
-        if (component.props?.onError) {
-          component.props.onError(
-            new Error(
-              'An error occurred while placing your order. Your payment has been refunded.',
-            ),
-          );
-        }
-      }
-    } else {
-      // Payment was declined / failed before an order was placed (wallet payments
-      // such as Apple Pay where onPaymentCompleted fires directly without
-      // onAdditionalDetails). Recover the cart and redirect to /checkout so the
-      // customer can retry — mirroring the behaviour of handleOrderPlaced for the
-      // post-order decline path.
-      console.debug('Payment not authorised:', result.resultCode);
-
-      const paymentResultData = getPaymentResultSync();
-      const declineMessage = "We're sorry, your payment was declined. Please try again or use a different payment method.";
-
-      // Cart recovery is best-effort — no order was placed so there is nothing to
-      // cancel in Commerce. We still need a fresh cart for the retry.
-      const FAILURE_RESULT_CODES = ['Refused', 'Error', 'Cancelled'];
-      if (
-        typeof recoverCartFn === 'function'
-        && FAILURE_RESULT_CODES.includes(result.resultCode)
-        && paymentResultData?.cartId
-      ) {
-        // For pre-order declines we have no incrementId — pass cartId as a
-        // reference so the backend can look up the masked cart if needed.
-        try {
-          await recoverCartFn(paymentResultData.cartId, null, result.resultCode);
-        } catch (recoverErr) {
-          console.debug('recoverCart failed after onPaymentCompleted decline:', recoverErr);
-        }
-      }
-
-      try {
-        sessionStorage.setItem(STORAGE_KEYS.PAYMENT_ERROR, declineMessage);
-        // Persist guest email/name so they can be pre-filled on the retry page.
-        const checkoutSnapshot = typeof getCheckoutData === 'function' ? getCheckoutData() : null;
-        if (checkoutSnapshot?.email) {
-          sessionStorage.setItem(STORAGE_KEYS.GUEST_EMAIL, checkoutSnapshot.email);
-        }
-        if (checkoutSnapshot?.billingAddress?.firstname) {
-          sessionStorage.setItem(
-            STORAGE_KEYS.GUEST_FIRSTNAME,
-            checkoutSnapshot.billingAddress.firstname,
-          );
-        }
-        if (checkoutSnapshot?.billingAddress?.lastname) {
-          sessionStorage.setItem(
-            STORAGE_KEYS.GUEST_LASTNAME,
-            checkoutSnapshot.billingAddress.lastname,
-          );
-        }
-      } catch {
-        /* ignore */
-      }
-
-      if (component.props?.onError) {
-        component.props.onError(new Error(declineMessage));
-      }
-
-      window.location.href = '/checkout';
     }
   };
 }

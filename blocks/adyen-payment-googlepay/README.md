@@ -1,12 +1,12 @@
 # Adyen Google Pay Block
 
-Renders the Adyen Google Pay Web Component inside the EDS checkout. Integrates with the shared `adyen-payment` singleton. Because Google Pay authorizes payments directly on the client, this block triggers the checkout form's place-order action immediately after the shopper confirms in the Google Pay sheet.
+Renders the Adyen Google Pay Web Component inside the EDS checkout. Integrates with the shared `adyen-payment` singleton. When the shopper confirms in the Google Pay sheet, the shared submit handler places the Commerce order with the Google Pay token; the order-placement webhook (`process-order-payment`) authorises the payment.
 
 ## How it works
 
 1. Awaits the shared `getAdyenCheckout()` singleton from `../adyen-payment/index.js`.
 2. Instantiates `window.AdyenWeb.GooglePay` with `showPayButton: true` (Google Pay renders its own branded button).
-3. In the `onSubmit` callback, calls `triggerPlaceOrder()` to programmatically click the checkout's place-order button, then immediately resolves the action with `{ resultCode: 'Backend' }` to signal that the backend handles the result.
+3. Defines no component-level `onSubmit`: the SDK uses the checkout instance's `createDefaultOnSubmit`, which saves the Google Pay state with `setPaymentMethod`, calls `placeOrder`, reads the recorded result from `order-result` and resolves the sheet with that `resultCode` (a failed result fails the sheet). It then emits `order/placed`, so the checkout block shows the success page, mounts a 3DS2 challenge, or recovers the cart.
 4. Calls `setActiveComponent(paymentMethod)` so the checkout block can orchestrate the flow.
 
 ## Block structure
@@ -19,16 +19,17 @@ blocks/adyen-payment-googlepay/
 
 ## Submission flow
 
-Google Pay differs from other payment methods in that authorization happens inside the Google Pay sheet before `onSubmit` fires. The flow is:
+The Google Pay sheet only collects the shopper's payment token; the payment is authorised by the backend after the order exists. The flow is:
 
 ```
 Shopper clicks Google Pay button
   └─ Google Pay sheet opens (handled by Adyen SDK)
        └─ Shopper authenticates in sheet
-            └─ onSubmit fires with authorized payment data
-                 └─ triggerPlaceOrder() → place-order button click
-                      └─ Commerce checkout submits order with Google Pay token
-                           └─ Backend processes payment
+            └─ onSubmit (createDefaultOnSubmit) fires with the Google Pay token
+                 └─ setPaymentMethod (state) → placeOrder
+                      └─ process-order-payment authorises with Adyen
+                           └─ order-result → sheet resolved with the resultCode
+                                └─ order/placed → success page / 3DS2 / cart recovery
 ```
 
 The `checkout__place-order` button is hidden by the shared module for `adyen_googlepay` (the Google Pay button acts as the submit trigger).
