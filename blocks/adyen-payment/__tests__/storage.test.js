@@ -37,9 +37,6 @@ describe('Adyen Payment Storage', () => {
       expect(STORAGE_KEYS.GUEST_EMAIL).toBe('adyen_guest_email');
       expect(STORAGE_KEYS.GUEST_FIRSTNAME).toBe('adyen_guest_firstname');
       expect(STORAGE_KEYS.GUEST_LASTNAME).toBe('adyen_guest_lastname');
-      expect(STORAGE_KEYS.REDIRECT_PAYMENT_CODE).toBe(
-        'adyen_redirect_payment_code',
-      );
     });
 
     it('should have all keys prefixed with adyen_', () => {

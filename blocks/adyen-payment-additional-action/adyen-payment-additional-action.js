@@ -23,8 +23,12 @@ export async function renderAction(container, action, orderData) {
   if (!action || !action.type) {
     return;
   }
-  if (action.type === 'redirect') {
+  // The order already exists, so the action's completion (redirect return, Klarna
+  // widget, QR code) must finish the payment for it rather than place a new order.
+  if (orderData) {
     setPendingOrderData(orderData);
+  }
+  if (action.type === 'redirect') {
     saveInstanceSnapshot();
   }
   const checkout = await getAdyenCheckout();
@@ -77,9 +81,7 @@ export default async function decorate(block) {
 
     const additionalAction = getAdditionalAction(orderData);
     if (additionalAction) {
-      if (additionalAction.action.type === 'redirect') {
-        setPendingOrderData(orderData);
-      }
+      setPendingOrderData(orderData);
       await renderAction(container, additionalAction);
     }
   }, { eager: true });

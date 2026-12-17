@@ -80,11 +80,11 @@ export function getAdyenCheckoutFactory() {
   return undefined;
 }
 
-// ISO 4217 minor units, kept identical to the backend's lib/currency.ts so the storefront and the
+// Adyen minor units, kept identical to the backend's lib/currency.ts so the storefront and the
 // backend always agree on an amount. Every other currency has 2 decimals.
 const ZERO_DECIMAL_CURRENCIES = new Set([
-  'BIF', 'CLP', 'DJF', 'GNF', 'ISK', 'JPY', 'KMF', 'KRW', 'MGA',
-  'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF',
+  'CVE', 'DJF', 'GNF', 'IDR', 'JPY', 'KMF', 'KRW', 'PYG',
+  'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF',
 ]);
 const THREE_DECIMAL_CURRENCIES = new Set(['BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND']);
 

@@ -18,9 +18,6 @@ import {
   clearPendingOrderData,
   getCheckoutAttemptId,
   clearCheckoutAttemptId,
-  setRedirectPaymentCode,
-  getRedirectPaymentCode,
-  clearRedirectPaymentCode,
   setActiveComponent,
   getActiveComponent,
   setExtraPaymentParams,
@@ -33,7 +30,6 @@ jest.mock('../storage', () => ({
     PENDING_ORDER: 'adyen_pending_order',
     CHECKOUT_ATTEMPT_PREFIX: 'adyen_checkout_attempt_',
     LAST_CHECKOUT_ATTEMPT: 'adyen_last_checkout_attempt',
-    REDIRECT_PAYMENT_CODE: 'adyen_redirect_payment_code',
   },
   STORAGE_TTL: {
     INTEGRATION_URL: 3600,
@@ -415,47 +411,6 @@ describe('Adyen Payment State Management', () => {
         // Should NOT have been called with the LAST_CHECKOUT_ATTEMPT key
         expect(storage.removeItem).not.toHaveBeenCalledWith(
           'adyen_last_checkout_attempt',
-        );
-      });
-    });
-  });
-
-  describe('Redirect Payment Code', () => {
-    describe('setRedirectPaymentCode & getRedirectPaymentCode', () => {
-      it('should store redirect payment code', () => {
-        const code = 'adyen_klarna_US';
-
-        setRedirectPaymentCode(code);
-
-        expect(storage.setItem).toHaveBeenCalledWith(
-          'adyen_redirect_payment_code',
-          code,
-        );
-      });
-
-      it('should retrieve stored redirect payment code', () => {
-        storage.getItem.mockReturnValue('adyen_affirm_US');
-
-        const code = getRedirectPaymentCode();
-
-        expect(code).toBe('adyen_affirm_US');
-      });
-
-      it('should return null when no code is stored', () => {
-        storage.getItem.mockReturnValue(null);
-
-        const code = getRedirectPaymentCode();
-
-        expect(code).toBeNull();
-      });
-    });
-
-    describe('clearRedirectPaymentCode', () => {
-      it('should clear redirect payment code', () => {
-        clearRedirectPaymentCode();
-
-        expect(storage.removeItem).toHaveBeenCalledWith(
-          'adyen_redirect_payment_code',
         );
       });
     });

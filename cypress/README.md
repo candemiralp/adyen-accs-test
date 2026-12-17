@@ -54,12 +54,11 @@ See `docs/test-coverage.md` for the full annotated table. Summary:
 | `verifyAdyenApplePay.spec.js` | 7 | Apple Pay container structure, init errors, `applepay` absent from PM response, place-order button hidden |
 | `verifyAdyenBancontact.spec.js` | 6 | Bancontact container structure, init errors, `checkout/updated` component removal on method switch |
 | `verifyAdyenRedirectionBlock.spec.js` | 7 | Block presence, `.adyen-payment-redirection__loader` on `document.body`, `paymentFailed=true` error UI, order number/support link/order-details link, idle path |
-| `verifyAdyenPreAuth.spec.js` | 8 | 3DS2 pre-auth flow: frictionless Authorised, fingerprint→AuthenticationFinished, fingerprint→ChallengeShopper, Refused error, modal dismiss, stored card skip, non-scheme skip, backend 500 |
 | `verifyAdyenUtils.spec.js` | 23 | All `utils.js` pure functions — 98 tests |
 | `verifyAdyenState.spec.js` | 10 | All `state.js` functions — 31 tests |
 | `verifyAdyenStorage.spec.js` | 9 | All `storage.js` functions — 15 tests |
 | `verifyAdyenConfig.spec.js` | 13 | All `config.js` functions — 17 tests |
-| `verifyAdyenHandlers.spec.js` | 23 | All `handlers.js` factory functions — 37 tests; wallet decline cart recovery, guest fields to sessionStorage, `placeOrder` GraphQL error → `refund-or-cancel`, server-side Pending/Received, client-side Pending |
+| `verifyAdyenHandlers.spec.js` | 17 | Inline copies of the `onSubmit` and `onAdditionalDetails` handlers — 25 tests; decline cart recovery, guest fields to sessionStorage, server-side Pending/Received, client-side (PayPal) Authorised and Pending |
 | `verifyAdyenManualSubmit.spec.js` | 5 | `manualSubmit` form-validation paths — 5 tests; login/shipping/billing/shipping-method invalid (blocked), happy path |
 | `verifyAdyenCommerceCheckout.spec.js` | 16 | `commerce-checkout.js` 3DS2 decline recovery, guest email restore, `firstAuthEventReceived` guard — 41 tests |
 

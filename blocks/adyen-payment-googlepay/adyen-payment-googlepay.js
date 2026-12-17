@@ -1,14 +1,12 @@
 /**
  * Adyen Google Pay Payment Method Block
  *
- * Google Pay authorizes payments via the checkout-instance-level createDefaultOnSubmit
- * handler which POSTs to the backend /payments endpoint. On success, onPaymentCompleted
- * fires with resultCode: 'Authorised' and places the Commerce order.
+ * Google Pay is paid through the checkout-instance-level createDefaultOnSubmit handler,
+ * which places the Commerce order with the Google Pay state. The order-placement webhook
+ * authorises the payment, and the sheet is resolved from the backend's recorded result.
  *
  * The component-level onSubmit is intentionally omitted — when absent, the Adyen SDK
- * delegates fully to the checkout instance's onSubmit (createDefaultOnSubmit), which
- * handles the /payments call and resolves with the real resultCode so onPaymentCompleted
- * can place the order.
+ * delegates fully to the checkout instance's onSubmit (createDefaultOnSubmit).
  */
 
 import {
