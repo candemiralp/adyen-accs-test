@@ -50,35 +50,29 @@ describe('placed order cart', () => {
     adyenFetch.mockResolvedValue({
       ok: true,
       status: 200,
-      json: () => Promise.resolve({ resultCode: 'Authorised', pspReference: 'PSP2', paymentMethod: { type: 'paypal' } }),
+      json: () => Promise.resolve({ resultCode: 'Authorised', pspReference: 'PSP2' }),
     });
     const onAdditionalDetails = createDefaultOnAdditionalDetails(BASE_URL, () => ({ id: CART_ID }));
     const actions = { resolve: jest.fn(), reject: jest.fn() };
 
-    await onAdditionalDetails({ data: { details: {}, paymentData: 'pd' } }, { props: {} }, actions);
+    await onAdditionalDetails({ data: { details: { orderID: 'EC-1' }, paymentData: 'pd' } }, { props: {} }, actions);
 
     expect(placeOrder).toHaveBeenCalledWith(CART_ID);
     expect(cartIdSeenByPlaceOrder).toBe(CART_ID);
     expect(actions.resolve).toHaveBeenCalled();
   });
 
-  it('leaves the authorisation for Adyen to release, without a refund call, when placeOrder fails (PayPal)', async () => {
-    adyenFetch.mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve({ resultCode: 'Authorised', pspReference: 'PSP3', paymentMethod: { type: 'paypal' } }),
-    });
+  it('authorises nothing from the browser when placeOrder fails (PayPal)', async () => {
     placeOrder.mockRejectedValue(new Error('Webhook failed'));
-    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'debug').mockImplementation(() => {});
     const onAdditionalDetails = createDefaultOnAdditionalDetails(BASE_URL, () => ({ id: CART_ID }));
     const actions = { resolve: jest.fn(), reject: jest.fn() };
     const component = { props: { onError: jest.fn() } };
 
-    await onAdditionalDetails({ data: { details: {}, paymentData: 'pd' } }, component, actions);
+    await onAdditionalDetails({ data: { details: { orderID: 'EC-1' }, paymentData: 'pd' } }, component, actions);
 
-    expect(adyenFetch).toHaveBeenCalledTimes(1);
-    expect(adyenFetch.mock.calls[0][0]).toBe(`${BASE_URL}payments-details`);
-    expect(actions.reject).toHaveBeenCalledWith(expect.stringContaining('released automatically'));
+    expect(adyenFetch).not.toHaveBeenCalled();
+    expect(actions.reject).toHaveBeenCalledWith(expect.stringContaining('Please try again'));
     expect(component.props.onError).toHaveBeenCalled();
   });
 

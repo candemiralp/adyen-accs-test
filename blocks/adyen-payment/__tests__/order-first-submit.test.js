@@ -10,8 +10,10 @@ import { placeOrder } from '@dropins/storefront-order/api.js';
 import * as checkoutApi from '@dropins/storefront-checkout/api.js';
 import { adyenFetch } from '../../../scripts/adyen-auth.js';
 import { readOrderResult } from '../order-result.js';
-import { createDefaultOnSubmit } from '../handlers.js';
-import { getPaymentResultSync, clearPaymentResult, getPlacedOrderCartId } from '../state.js';
+import { createDefaultOnSubmit, createDefaultOnAdditionalDetails } from '../handlers.js';
+import {
+  getPaymentResultSync, clearPaymentResult, getPlacedOrderCartId, setPendingOrderData,
+} from '../state.js';
 
 jest.mock('@dropins/tools/event-bus.js', () => ({
   events: { emit: jest.fn(), on: jest.fn() },
@@ -194,8 +196,103 @@ describe('createDefaultOnSubmit — order-first payment', () => {
   });
 });
 
+describe('createDefaultOnAdditionalDetails — PayPal approval', () => {
+  const PAYPAL_CHECKOUT = { ...CHECKOUT, selectedPaymentMethod: { code: 'adyen_paypal' } };
+  const APPROVAL = {
+    data: { details: { orderID: 'EC-123', payerID: 'PAYER-1' }, paymentData: 'paypal-payment-data' },
+  };
+
+  function approve(state = APPROVAL, cart = CART) {
+    const actions = { resolve: jest.fn(), reject: jest.fn() };
+    const component = { props: { onError: jest.fn() } };
+    const onAdditionalDetails = createDefaultOnAdditionalDetails(
+      BACKEND_URL,
+      () => cart,
+      null,
+      { getCheckoutData: () => PAYPAL_CHECKOUT },
+    );
+    return onAdditionalDetails(state, component, actions).then(() => ({ actions, component }));
+  }
+
+  it('saves the approval on the cart and places the order, without calling payments-details', async () => {
+    await approve();
+
+    expect(adyenFetch).not.toHaveBeenCalled();
+    expect(checkoutApi.setPaymentMethod).toHaveBeenCalledWith({
+      code: 'adyen_paypal',
+      additional_data: [
+        { key: 'details', value: JSON.stringify(APPROVAL.data.details) },
+        { key: 'paymentData', value: 'paypal-payment-data' },
+      ],
+    });
+    expect(checkoutApi.setPaymentMethod.mock.invocationCallOrder[0])
+      .toBeLessThan(placeOrder.mock.invocationCallOrder[0]);
+    expect(placeOrder).toHaveBeenCalledWith(CART.id);
+  });
+
+  it('leaves out paymentData when the SDK gave none', async () => {
+    await approve({ data: { details: { orderID: 'EC-123' } } });
+
+    expect(checkoutApi.setPaymentMethod.mock.calls[0][0].additional_data).toEqual([
+      { key: 'details', value: JSON.stringify({ orderID: 'EC-123' }) },
+    ]);
+  });
+
+  it.each(['Authorised', 'Pending', 'Received', 'Refused'])(
+    'reads the %s the order placement recorded, then hands the order over to order/placed',
+    async (resultCode) => {
+      readOrderResult.mockResolvedValue({ resultCode, pspReference: 'PSP-PAYPAL' });
+
+      const { actions } = await approve();
+
+      expect(readOrderResult).toHaveBeenCalledWith(expect.objectContaining({
+        incrementId: ORDER.number, cartId: CART.id, orderToken: ORDER.token,
+      }));
+      expect(actions.resolve).toHaveBeenCalledWith({ resultCode });
+      expect(events.emit).toHaveBeenCalledWith('order/placed', ORDER);
+      expect(getPaymentResultSync()).toMatchObject({ paymentMethod: { type: 'paypal' }, orderNumber: ORDER.number });
+    },
+  );
+
+  it('fails the approval without emitting order/placed when placeOrder fails', async () => {
+    placeOrder.mockRejectedValue(new Error('Webhook failed'));
+
+    const { actions, component } = await approve();
+
+    expect(actions.reject).toHaveBeenCalled();
+    expect(component.props.onError).toHaveBeenCalled();
+    expect(events.emit).not.toHaveBeenCalled();
+    expect(adyenFetch).not.toHaveBeenCalled();
+  });
+
+  it('fails the approval without placing an order when the cart is gone', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { actions } = await approve(APPROVAL, null);
+
+    expect(actions.reject).toHaveBeenCalledWith(expect.stringContaining('Cart is no longer available'));
+    expect(checkoutApi.setPaymentMethod).not.toHaveBeenCalled();
+    expect(placeOrder).not.toHaveBeenCalled();
+  });
+
+  it('still sends a 3DS2 step for an order already placed to payments-details', async () => {
+    setPendingOrderData(ORDER);
+    adyenFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ resultCode: 'Authorised', pspReference: 'PSP-3DS' }),
+    });
+
+    await approve({ data: { details: { threeDSResult: 'r' } } });
+
+    expect(adyenFetch.mock.calls[0][0]).toBe(`${BACKEND_URL}payments-details`);
+    expect(placeOrder).not.toHaveBeenCalled();
+    expect(events.emit).toHaveBeenCalledWith('order/placed', ORDER);
+  });
+});
+
 describe('createDefaultOnSubmit — PayPal', () => {
-  it('still authorises PayPal through /payments before the order exists', async () => {
+  it('still starts PayPal through /payments before the order exists', async () => {
     adyenFetch.mockResolvedValue({
       ok: true,
       status: 200,

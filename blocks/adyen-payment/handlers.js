@@ -130,17 +130,20 @@ export async function manualSubmit(state, component, actions) {
 // ============================================================================
 
 /**
- * Pay for a component's own submit (Google Pay / Apple Pay sheet, the BACS or ACH
- * pay button, a redirect method's submit) by placing the Commerce order. The
- * order-placement webhook authorises the payment with Adyen, so the browser never
- * triggers an authorisation and no funds are held without an order.
+ * Pay by placing the Commerce order: for a component's own submit (Google Pay /
+ * Apple Pay sheet, the BACS or ACH pay button, a redirect method's submit) and for
+ * a PayPal approval. The order-placement webhook authorises the payment with Adyen,
+ * so the browser never triggers an authorisation and no funds are held without an
+ * order.
  *
  * The SDK is resolved with the backend's recorded resultCode, never its action: a
  * failed result fails the wallet sheet, anything else closes it. handleOrderPlaced
  * then takes over through order/placed: success page, 3DS action, or cancelled-order
  * recovery.
  *
- * @param {Object} state - Adyen component state
+ * @param {string} type - Adyen payment method type
+ * @param {Array<{key: string, value: string}>} additionalData - Saved on the cart's
+ *   payment method for the order-placement webhook
  * @param {Object} component - Adyen component instance
  * @param {Object} actions - Adyen actions (resolve/reject)
  * @param {Object} context
@@ -148,9 +151,8 @@ export async function manualSubmit(state, component, actions) {
  * @param {Object} context.cartData - Current cart data (validated by the caller)
  * @param {Object} context.checkoutData - Current checkout data
  */
-async function submitThroughOrderPlacement(state, component, actions, context) {
+async function submitThroughOrderPlacement(type, additionalData, component, actions, context) {
   const { baseUrl, cartData, checkoutData } = context;
-  const { type } = state.data.paymentMethod;
   const selectedCode = checkoutData?.selectedPaymentMethod?.code;
   const code = selectedCode?.startsWith('adyen_') ? selectedCode : `adyen_${type}`;
 
@@ -158,7 +160,7 @@ async function submitThroughOrderPlacement(state, component, actions, context) {
   try {
     await checkoutApi.setPaymentMethod({
       code,
-      additional_data: [{ key: 'state', value: JSON.stringify(state.data) }],
+      additional_data: additionalData,
     });
     setPlacedOrderCartId(cartData.id);
     orderData = await placeOrder(cartData.id);
@@ -305,11 +307,13 @@ export function createDefaultOnSubmit(
       });
 
       if (state.data?.paymentMethod?.type !== 'paypal') {
-        await submitThroughOrderPlacement(state, component, actions, {
-          baseUrl,
-          cartData,
-          checkoutData,
-        });
+        await submitThroughOrderPlacement(
+          state.data.paymentMethod.type,
+          [{ key: 'state', value: JSON.stringify(state.data) }],
+          component,
+          actions,
+          { baseUrl, cartData, checkoutData },
+        );
         return;
       }
 
@@ -514,14 +518,39 @@ export function createDefaultOnAdditionalDetails(
       // Get current data at handler time
       const cartData = getCartData();
       const checkoutData = typeof getCheckoutData === 'function' ? getCheckoutData() : {};
-      // When the order already exists (3DS2 after placeOrder), placeOrder has reset the cart and
+
+      // No order yet: this is a PayPal approval, the one payment started before its order. Its
+      // details are not sent to payments-details. They are saved on the cart and the order is
+      // placed; the order-placement webhook then authorises the payment with the order.
+      if (!getPendingOrderData()) {
+        if (!cartData?.id) {
+          const errorMessage = 'Cart is no longer available. Please refresh the page and try again.';
+          console.error('createDefaultOnAdditionalDetails: cartData is null or missing id');
+          if (component.props?.onError) {
+            component.props.onError(new Error(errorMessage));
+          }
+          actions.reject(errorMessage);
+          return;
+        }
+        const { details, paymentData } = state.data;
+        await submitThroughOrderPlacement(
+          'paypal',
+          [
+            { key: 'details', value: JSON.stringify(details) },
+            ...(paymentData ? [{ key: 'paymentData', value: paymentData }] : []),
+          ],
+          component,
+          actions,
+          { baseUrl, cartData, checkoutData },
+        );
+        return;
+      }
+
+      // The order already exists (3DS2 after placeOrder), and placeOrder has reset the cart and
       // the checkout data, so authenticate with the cart the order was placed from: the guest
       // token is bound to it. The login cookie survives the reset, so it decides guest vs customer.
-      const orderPlaced = !!getPendingOrderData();
-      const authCartId = orderPlaced
-        ? getPlacedOrderCartId() || getPaymentResultSync()?.cartId || cartData?.id
-        : cartData?.id;
-      const authIsGuest = orderPlaced ? !getUserTokenCookie() : checkoutData?.isGuest || false;
+      const authCartId = getPlacedOrderCartId() || getPaymentResultSync()?.cartId || cartData?.id;
+      const authIsGuest = !getUserTokenCookie();
       const res = await adyenFetch(`${baseUrl}payments-details`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -598,165 +627,28 @@ export function createDefaultOnAdditionalDetails(
         || result.resultCode === 'Pending'
         || result.resultCode === 'Received'
       ) {
-        // Check if the order was already placed (server-side flow)
+        // The order was placed before the payment, so just emit order/placed.
+        // Do NOT include result.action in the payment result: the action has
+        // already been handled by createFromAction, and storing it would cause
+        // handleOrderPlaced (fired async via BroadcastChannel) to see an action
+        // and call mountNative3DSComponent again, recreating the overlay.
         const storedPendingOrder = getPendingOrderData();
-        if (storedPendingOrder) {
-          // SERVER-SIDE FLOW: Order already placed, just emit order/placed.
-          // Do NOT include result.action in the payment result: the action has
-          // already been handled by createFromAction, and storing it would cause
-          // handleOrderPlaced (fired async via BroadcastChannel) to see an action
-          // and call mountNative3DSComponent again, recreating the overlay.
-          setPaymentResult({
-            pspReference: result.pspReference,
-            merchantReference: result.merchantReference,
-            paymentMethod: result.paymentMethod, // ✅ Use backend response, not state.data
-            donationToken: result.donationToken,
-            resultCode: result.resultCode,
-          });
-          // Tear down the overlay synchronously before emitting order/placed.
-          // Because the event bus (BroadcastChannel) delivers messages async,
-          // the subscribers fire in a future task — but the overlay must be gone
-          // immediately so there is no window where the empty shell is visible.
-          const pendingOverlay = document.querySelector('.adyen-3ds-overlay');
-          if (pendingOverlay?.__teardown) pendingOverlay.__teardown();
-          clearPendingOrderData();
-          events.emit('order/placed', storedPendingOrder);
-          actions.resolve({ resultCode: result.resultCode });
-          return;
-        }
-
-        // CLIENT-SIDE FLOW: Order NOT placed yet, place it now.
-        // Include result.action here — handleOrderPlaced needs it to decide
-        // whether to mount a 3DS component for the next step.
-        // IMPORTANT: Store state.data (details/paymentData) from Adyen SDK so Commerce has
-        // the payment state needed for setPaymentMethod and placeOrder validation.
         setPaymentResult({
           pspReference: result.pspReference,
           merchantReference: result.merchantReference,
           paymentMethod: result.paymentMethod, // ✅ Use backend response, not state.data
           donationToken: result.donationToken,
-          action: result.action,
           resultCode: result.resultCode,
-          // Store Adyen SDK state for wallet payments — this is what Commerce needs
-          details: state.data.details,
-          paymentData: state.data.paymentData,
         });
-        const paymentResultData = getPaymentResultSync();
-
-        // COMPREHENSIVE LOGGING: Capture all stored payment result data
-        console.debug('[Adyen] STORED Payment result data (full):', {
-          paymentResultDataKeys: paymentResultData ? Object.keys(paymentResultData) : [],
-          paymentResultDataFull: JSON.parse(JSON.stringify(paymentResultData)),
-          paymentMethod: paymentResultData?.paymentMethod,
-          stateData: paymentResultData?.stateData,
-          stateDataPaymentMethod: paymentResultData?.stateData?.paymentMethod,
-          action: paymentResultData?.action,
-          actionPaymentMethodType: paymentResultData?.action?.paymentMethodType,
-        });
-
-        // Extract payment method type from stored data or state data
-        let paymentMethodType = paymentResultData?.paymentMethod?.type;
-        console.debug('[Adyen] Payment method extraction - attempt 1 (paymentResultData.paymentMethod.type):', {
-          result: paymentMethodType,
-        });
-
-        if (!paymentMethodType && paymentResultData?.stateData?.paymentMethod?.type) {
-          paymentMethodType = paymentResultData.stateData.paymentMethod.type;
-          console.debug('[Adyen] Payment method extraction - attempt 2 (stateData.paymentMethod.type):', {
-            result: paymentMethodType,
-          });
-        }
-
-        // For wallet methods (PayPal, Apple Pay, Google Pay), if type is still missing,
-        // try to infer from action or component type
-        if (!paymentMethodType && paymentResultData?.action?.paymentMethodType) {
-          paymentMethodType = paymentResultData.action.paymentMethodType;
-          console.debug('[Adyen] Payment method extraction - attempt 3 (action.paymentMethodType):', {
-            result: paymentMethodType,
-          });
-        }
-
-        const paymentMethodCode = paymentMethodType
-          ? `adyen_${paymentMethodType}`
-          : undefined;
-        console.debug('[Adyen] Final payment method for setPaymentMethod call', {
-          paymentMethodCode,
-          paymentMethodType,
-          isUndefined: paymentMethodCode === undefined,
-          hasPaymentMethod: !!paymentResultData?.paymentMethod,
-          hasStateData: !!paymentResultData?.stateData,
-          hasAction: !!paymentResultData?.action,
-        });
-        // Build additional_data array, filtering out entries with undefined values
-        // because GraphQL type validation requires all key-value pairs to have values
-        const additionalDataForRequest = [];
-        if (paymentResultData?.pspReference) {
-          additionalDataForRequest.push({
-            key: 'pspReference',
-            value: paymentResultData.pspReference,
-          });
-        }
-        if (paymentResultData?.donationToken) {
-          additionalDataForRequest.push({
-            key: 'donationToken',
-            value: paymentResultData.donationToken,
-          });
-        }
-        // For wallet payments (PayPal, Apple Pay, Google Pay) and any payment that has
-        // details from Adyen SDK, include those in additional_data so Commerce has the
-        // payment state needed for order placement validation.
-        if (paymentResultData?.details) {
-          additionalDataForRequest.push({
-            key: 'details',
-            value: JSON.stringify(paymentResultData.details),
-          });
-        }
-        if (paymentResultData?.paymentData) {
-          additionalDataForRequest.push({
-            key: 'paymentData',
-            value: paymentResultData.paymentData,
-          });
-        }
-        console.debug('[Adyen] setPaymentMethod call - additional_data:', {
-          keys: additionalDataForRequest.map((d) => d.key),
-          hasDetails: !!additionalDataForRequest.find((d) => d.key === 'details'),
-          hasPaymentData: !!additionalDataForRequest.find((d) => d.key === 'paymentData'),
-          hasPspReference: !!additionalDataForRequest.find((d) => d.key === 'pspReference'),
-        });
-        await checkoutApi.setPaymentMethod({
-          code: paymentMethodCode,
-          additional_data: additionalDataForRequest,
-        });
-
-        if (!cartData?.id) {
-          const errorMessage = 'Cart is no longer available. Please refresh the page and try again.';
-          console.error(
-            'createDefaultOnAdditionalDetails: cartData is null or missing id',
-          );
-          if (component.props?.onError) {
-            component.props.onError(new Error(errorMessage));
-          }
-          actions.reject(errorMessage);
-          return;
-        }
-
-        try {
-          setPlacedOrderCartId(cartData.id);
-          const orderData = await placeOrder(cartData.id);
-          events.emit('order/placed', orderData);
-          actions.resolve({ resultCode: result.resultCode });
-        } catch (placeOrderError) {
-          console.error(
-            'Place order error after additional details:',
-            placeOrderError,
-          );
-          // No order exists for this authorisation; Adyen releases it when it expires.
-          const errorMessage = 'An error occurred while placing your order. Any amount held on your account will be released automatically.';
-          if (component.props?.onError) {
-            component.props.onError(new Error(errorMessage));
-          }
-          actions.reject(errorMessage);
-        }
+        // Tear down the overlay synchronously before emitting order/placed.
+        // Because the event bus (BroadcastChannel) delivers messages async,
+        // the subscribers fire in a future task — but the overlay must be gone
+        // immediately so there is no window where the empty shell is visible.
+        const pendingOverlay = document.querySelector('.adyen-3ds-overlay');
+        if (pendingOverlay?.__teardown) pendingOverlay.__teardown();
+        clearPendingOrderData();
+        events.emit('order/placed', storedPendingOrder);
+        actions.resolve({ resultCode: result.resultCode });
       } else if (result.action && isNative3DSAction(result.action)) {
         // CHAINED 3DS ACTION: payments-details returned another threeDS2 action
         // (e.g., fingerprint step returned a challenge step).
