@@ -243,11 +243,10 @@ async function renderCheckoutSuccessContent(container, { orderData } = {}) {
   // Scroll to top on success view
   window.scrollTo(0, 0);
 
-  // BUGFIX: Guest checkout from non-express payment (e.g., credit card) needs orderData
+  // BUGFIX: Guest checkout (e.g., credit card) needs orderData
   // cached in sessionStorage before the order initializer runs. Without this, the order
   // dropin will try to fetch order details via GraphQL with NO query params (no orderRef,
   // no auth token), which fails silently and leaves the loader stuck indefinitely.
-  // This mirrors caching already done in express checkout (adyen-payment-express/order.js).
   if (orderData && !sessionStorage.getItem('recent_order_data')) {
     try {
       sessionStorage.setItem('recent_order_data', JSON.stringify(orderData));

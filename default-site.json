@@ -42,7 +42,6 @@
           "Magento-Environment-Id": "{COMMERCE_ENVIRONMENT_ID}"
         }
       },
-      "adyen-backend-integration": "{ADYEN_BACKEND_INTEGRATION_URL}",
       "adyen-guest-token-username": "{ADYEN_GUEST_TOKEN_USERNAME}",
       "adyen-guest-token-password": "{ADYEN_GUEST_TOKEN_PASSWORD}",
       "analytics": {

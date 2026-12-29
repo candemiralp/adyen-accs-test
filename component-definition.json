@@ -555,36 +555,6 @@
           "id": "adyen-payment-additional-action"
         },
         {
-          "title": "Adyen Payment Apple Pay Express",
-          "id": "adyen-payment-applepay-express",
-          "model": "adyen-payment-applepay-express",
-          "plugins": {
-            "da": {
-              "type": "key-value-block"
-            }
-          }
-        },
-        {
-          "title": "Adyen Payment Google Pay Express",
-          "id": "adyen-payment-googlepay-express",
-          "model": "adyen-payment-googlepay-express",
-          "plugins": {
-            "da": {
-              "type": "key-value-block"
-            }
-          }
-        },
-        {
-          "title": "Adyen Payment PayPal Express",
-          "id": "adyen-payment-paypal-express",
-          "model": "adyen-payment-paypal-express",
-          "plugins": {
-            "da": {
-              "type": "key-value-block"
-            }
-          }
-        },
-        {
           "title": "Adyen Payment Redirection",
           "id": "adyen-payment-redirection",
           "plugins": {

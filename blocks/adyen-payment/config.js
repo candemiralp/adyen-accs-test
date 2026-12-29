@@ -5,10 +5,6 @@
  */
 
 import { getStoreConfigCache } from '@dropins/storefront-checkout/api.js';
-import { fetchGraphQl } from '@dropins/storefront-cart/api.js';
-
-import { events } from '@dropins/tools/event-bus.js';
-import { getConfigValue } from '@dropins/tools/lib/aem/configs.js';
 import {
   STORAGE_KEYS,
   STORAGE_TTL,
@@ -71,96 +67,6 @@ export function getBackendIntegrationUrl(checkoutData) {
   return integrationUrl;
 }
 
-/**
- * Fetch the backend integration URL directly from Commerce via GraphQL.
- * Used as a fallback when the URL is not yet cached (e.g. first load of the
- * cart or PDP page before the shopper has visited checkout).
- *
- * @param {string} cartId - The masked cart ID (guest) or customer cart ID
- * @param {boolean} isGuest - Whether the cart belongs to a guest shopper
- * @returns {Promise<string|undefined>}
- */
-export async function fetchBackendIntegrationUrl(cartId, isGuest) {
-  try {
-    const query = isGuest
-      ? `query($cartId: String!) {
-          cart(cart_id: $cartId) {
-            available_payment_methods {
-              code
-              oope_payment_method_config { backend_integration_url }
-            }
-          }
-        }`
-      : `{ customerCart {
-            available_payment_methods {
-              code
-              oope_payment_method_config { backend_integration_url }
-            }
-          }
-        }`;
-
-    const variables = isGuest ? { cartId } : {};
-    const result = await fetchGraphQl(query, { method: 'POST', variables });
-    const methods = isGuest
-      ? result?.data?.cart?.available_payment_methods
-      : result?.data?.customerCart?.available_payment_methods;
-
-    const integrationUrl = pickBackendIntegrationUrl(methods);
-
-    if (integrationUrl) {
-      setWithExpiry(
-        STORAGE_KEYS.INTEGRATION_URL,
-        integrationUrl,
-        STORAGE_TTL.INTEGRATION_URL,
-      );
-    }
-
-    return integrationUrl;
-  } catch (err) {
-    console.warn('[adyen] fetchBackendIntegrationUrl failed:', err);
-    return undefined;
-  }
-}
-
-/**
- * Resolve the backend integration URL using a three-tier strategy:
- *   1. localStorage cache (populated when shopper previously visited checkout)
- *   2. Commerce GraphQL — available_payment_methods on the cart
- *   3. `adyen-backend-integration` in the site's config.json, or `adyen-backend-url`,
- *      the key existing storefront configurations already carry
- *
- * Tier 3 means express checkout works even when Commerce SaaS does not surface
- * OOPE payment methods on the cart query (e.g. before a shipping method is set).
- * It must come from the site's own configuration: a build-time constant here
- * would point every storefront at whichever namespace happened to be committed,
- * sending one merchant's shopper traffic to another merchant's backend.
- *
- * Returns undefined when no tier resolves — callers skip rendering rather than
- * calling an arbitrary origin.
- *
- * @param {string} cartId
- * @param {boolean} isGuest
- * @returns {Promise<string|undefined>}
- */
-export async function resolveBackendUrl(cartId, isGuest) {
-  const cached = getBackendIntegrationUrl(null);
-  if (cached) return cached;
-
-  const fromGraphQL = await fetchBackendIntegrationUrl(cartId, isGuest);
-  if (fromGraphQL) return fromGraphQL;
-
-  const configured = getConfigValue('adyen-backend-integration')
-    || getConfigValue('adyen-backend-url');
-  if (!configured) {
-    console.warn(
-      '[adyen] No backend integration URL: Commerce returned no OOPE '
-      + 'backend_integration_url for this cart and neither "adyen-backend-integration" '
-      + 'nor "adyen-backend-url" is set in config.json. Express payment methods will not render.',
-    );
-  }
-  return configured;
-}
-
 // ============================================================================
 // PUBLIC CONFIGURATION
 // ============================================================================
@@ -214,8 +120,8 @@ export async function fetchPublicConfiguration(backendUrl, scope, _shopperId, is
 
 /**
  * In-memory cache for payment methods responses, keyed by cartId.
- * Prevents duplicate API calls when multiple express checkout blocks
- * initialize concurrently with the same cart.
+ * Prevents duplicate API calls when payment methods are requested
+ * concurrently with the same cart.
  * Cache key format: `${cartId}:${JSON.stringify(body)}`
  */
 const paymentMethodsCache = new Map();
@@ -251,34 +157,6 @@ export async function waitForCartId(maxWaitMs = 10000) {
   }
 
   return null;
-}
-
-/**
- * Wait for the cart dropin to emit cart/initialized event.
- * This ensures the cart is fully initialized before fetching payment methods.
- * Maximum wait time is 8 seconds.
- * @returns {Promise<Object|null>} Cart payload or null if timeout
- */
-export function waitForCartInitialized() {
-  // Reduced from 8s to 4s. Cart/initialized typically fires within 1-2s on fast networks.
-  // If not received by 4s, we proceed anyway — express checkout can initialize without it
-  // and will retry on demand (e.g., when fetching payment methods).
-  const CART_INIT_TIMEOUT_MS = 4000;
-  const last = events.lastPayload('cart/initialized');
-
-  if (last !== undefined) {
-    return Promise.resolve(last);
-  }
-
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      resolve(null);
-    }, CART_INIT_TIMEOUT_MS);
-    events.on('cart/initialized', (payload) => {
-      clearTimeout(timer);
-      resolve(payload);
-    });
-  });
 }
 
 /**

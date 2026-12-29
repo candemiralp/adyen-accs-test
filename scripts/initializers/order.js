@@ -121,7 +121,7 @@ async function handleUserOrdersRedirects(
   if (targetPath) {
     window.location.href = rootLink(targetPath);
   } else {
-    // Check for cached order data written by express checkout redirect.
+    // Check for cached order data written by the checkout success page.
     // If present, pass it directly to initialize so it short-circuits the
     // GraphQL fetch (avoiding an order/error → /order-status redirect when
     // guestOrderByToken returns no data).

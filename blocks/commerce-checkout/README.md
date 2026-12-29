@@ -34,7 +34,7 @@ This block uses no localStorage keys. -->
 |-----|-------------|
 | `window.__adyenCheckoutLastCartId` | Cart ID from the most recent successful order placement. Used by donation component to access order context. Cleared after order success page renders completely. |
 
-### Payment Result Lifecycle (Guest Checkout - Non-Express)
+### Payment Result Lifecycle (Guest Checkout)
 
 **Problem**: In guest checkout, the stored payment result (with `pspReference` and `resultCode`) persists in localStorage across checkout sessions. A result left over from an abandoned checkout #1 must not be read as the result of checkout #2. (The backend no longer accepts a payment reference from the storefront, so a stale result can no longer be presented as payment for a new order; every order gets its own authorisation.)
 
@@ -97,9 +97,6 @@ Apple Pay and Google Pay are offered in every browser. No user-agent checks hide
 #### Google Pay
 - Google Pay runs in Chrome, Edge, Safari and Firefox.
 - When `isAvailable()` rejects, the checkout block shows "Google Pay is not available on this device or browser. Please choose another payment method."
-
-#### Express blocks
-- The Apple Pay and Google Pay express blocks hide themselves when `isAvailable()` rejects.
 
 ### Error Handling
 

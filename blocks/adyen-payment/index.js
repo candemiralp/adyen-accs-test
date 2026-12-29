@@ -1336,7 +1336,7 @@ events.on('cart/reset', (cart) => {
 
 events.on('authenticated', (isAuthenticated) => {
   isUserAuthenticated = Boolean(isAuthenticated);
-  // Set global auth state for cross-block access (e.g., express payment blocks)
+  // Set global auth state for cross-block access (read by checkIsAuthenticated)
   window.__ADYEN_AUTH_STATE__ = { isAuthenticated: isUserAuthenticated };
   console.debug(
     '[AUTH-STATE-SET] authenticated event received, setting __ADYEN_AUTH_STATE__:',

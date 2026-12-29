@@ -188,39 +188,6 @@
     "id": "adyen-payment-additional-action"
   },
   {
-    "id": "adyen-payment-applepay-express",
-    "fields": [
-      {
-        "component": "text",
-        "name": "sku",
-        "label": "Product SKU",
-        "description": "Required on Product Detail Pages: the SKU of the product to add to cart before starting express checkout. Leave empty on the Cart page."
-      }
-    ]
-  },
-  {
-    "id": "adyen-payment-googlepay-express",
-    "fields": [
-      {
-        "component": "text",
-        "name": "sku",
-        "label": "Product SKU",
-        "description": "Required on Product Detail Pages: the SKU of the product to add to cart before starting express checkout. Leave empty on the Cart page."
-      }
-    ]
-  },
-  {
-    "id": "adyen-payment-paypal-express",
-    "fields": [
-      {
-        "component": "text",
-        "name": "sku",
-        "label": "Product SKU",
-        "description": "Required on Product Detail Pages: the SKU of the product to add to cart before starting express checkout. Leave empty on the Cart page."
-      }
-    ]
-  },
-  {
     "id": "adyen-payment-redirection",
     "fields": [
       {

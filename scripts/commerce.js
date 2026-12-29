@@ -920,62 +920,6 @@ export function checkIsAuthenticated() {
 }
 
 /**
- * Wait for authenticated event to fire and set the global auth state.
- * This ensures express payment blocks get the correct isGuest value.
- * Timeout after 5 seconds and fall back to cookie check.
- * @returns {Promise<boolean>} - true if the user is authenticated
- */
-export async function waitForAuthState() {
-  // Reduced from 15s to 8s. Auth state typically fires within 1-2s during dropin init.
-  // If not received by 8s, fall back to cookie check. Express checkout can still proceed
-  // and will use guest checkout if auth state unavailable.
-  const TIMEOUT_MS = 8000;
-
-  // If auth state already set, return immediately
-  if (window.__ADYEN_AUTH_STATE__?.isAuthenticated !== undefined) {
-    return window.__ADYEN_AUTH_STATE__.isAuthenticated;
-  }
-
-  // Wait for authenticated event directly OR for __ADYEN_AUTH_STATE__ to be set
-  return new Promise((resolve) => {
-    let resolved = false;
-    let checkAuthState; // Declare before use
-
-    const timer = setTimeout(() => {
-      if (!resolved) {
-        // Timeout: fall back to cookie check
-        resolved = true;
-        const result = checkIsAuthenticated();
-        resolve(result);
-      }
-    }, TIMEOUT_MS);
-
-    // Listen to authenticated event directly (faster than polling)
-    const authEventHandler = (payload) => {
-      if (!resolved) {
-        const isAuthenticated = payload === true;
-        resolved = true;
-        clearTimeout(timer);
-        clearInterval(checkAuthState);
-        resolve(isAuthenticated);
-      }
-    };
-
-    // Fallback: also poll for __ADYEN_AUTH_STATE__ in case event listener setup is delayed
-    checkAuthState = setInterval(() => {
-      if (!resolved && window.__ADYEN_AUTH_STATE__?.isAuthenticated !== undefined) {
-        resolved = true;
-        clearTimeout(timer);
-        clearInterval(checkAuthState);
-        resolve(window.__ADYEN_AUTH_STATE__.isAuthenticated);
-      }
-    }, 50); // Poll every 50ms
-
-    events.on('authenticated', authEventHandler);
-  });
-}
-
-/**
  * Check if consent was given for a specific topic.
  * @param {*} topic Topic identifier
  * @returns {boolean} True if consent was given
