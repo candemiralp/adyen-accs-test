@@ -9,7 +9,7 @@ Renders the Adyen PayPal Web Component inside the EDS checkout. Integrates with 
 3. Mounts the component into a `#paypal-container` div.
 4. Calls `setActiveComponent(paymentMethod)` so the checkout block can orchestrate submission.
 
-The PayPal component handles the shopper redirect/lightbox flow internally via the Adyen SDK. No additional submit or `onAdditionalDetails` wiring is needed in this block.
+The PayPal component handles the shopper redirect/lightbox flow internally via the Adyen SDK. No additional submit or `onAdditionalDetails` wiring is needed in this block: the shared handlers start the payment with the `payments` action, and after the shopper approves they save the approval on the cart and place the order. The order-placement webhook authorises the payment, so a cancelled or abandoned popup leaves no authorisation and no order.
 
 ## Block structure
 

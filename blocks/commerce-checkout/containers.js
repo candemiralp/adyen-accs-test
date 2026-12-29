@@ -746,6 +746,30 @@ function buildPaymentMethodsSlots() {
         ctx.replaceHTML($methodContentBlock);
       },
     },
+    adyen_wero: {
+      icon: `${window.location.origin}/blocks/adyen-payment-wero/wero.svg`,
+      render: async (ctx) => {
+        // Check if already rendered to prevent loops
+        const existingContainer = document.querySelector(
+          '.checkout__adyen-wero',
+        );
+        if (existingContainer && existingContainer.hasChildNodes()) {
+          return;
+        }
+
+        const $methodContentBlock = document.createElement('div');
+
+        // Dynamically import payment method decorator
+        const { default: decorateMethod } = await queueDynamicImport(
+          '../adyen-payment-wero/adyen-payment-wero.js',
+        );
+
+        // Decorate and render the payment method
+        $methodContentBlock.className = 'checkout__adyen-wero';
+        await decorateMethod($methodContentBlock);
+        ctx.replaceHTML($methodContentBlock);
+      },
+    },
   };
 
   // Google Pay is offered in every browser: it runs in Safari and Firefox too. The block itself

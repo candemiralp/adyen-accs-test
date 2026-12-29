@@ -36,7 +36,7 @@ This block uses no localStorage keys. -->
 
 ### Payment Result Lifecycle (Guest Checkout - Non-Express)
 
-**Problem**: In guest checkout, the pre-authorization payment result (with `pspReference` and `resultCode`) was persisting in localStorage across multiple checkout sessions. If a user started checkout #1, authorized payment, but abandoned checkout, then started checkout #2, checkout #2 would incorrectly reuse the old `pspReference` from checkout #1 instead of requesting a new authorization from Adyen.
+**Problem**: In guest checkout, the stored payment result (with `pspReference` and `resultCode`) persists in localStorage across checkout sessions. A result left over from an abandoned checkout #1 must not be read as the result of checkout #2. (The backend no longer accepts a payment reference from the storefront, so a stale result can no longer be presented as payment for a new order; every order gets its own authorisation.)
 
 **Solution**: Clear the payment result from state when a new checkout session begins (detected by `cart/initialized` event with a different cart ID).
 
