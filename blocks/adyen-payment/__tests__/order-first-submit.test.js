@@ -17,6 +17,7 @@ import {
   getPaymentResultFetchPromise,
   clearPaymentResult,
   getPlacedOrderCartId,
+  setPaymentResult,
   setPendingOrderData,
 } from '../state.js';
 
@@ -326,6 +327,49 @@ describe('createDefaultOnAdditionalDetails — PayPal approval', () => {
     expect(adyenFetch.mock.calls[0][0]).toBe(`${BACKEND_URL}payments-details`);
     expect(placeOrder).not.toHaveBeenCalled();
     expect(events.emit).toHaveBeenCalledWith('order/placed', ORDER);
+  });
+});
+
+describe('createDefaultOnAdditionalDetails — 3DS2 for a placed order', () => {
+  function complete3DS(resultCode) {
+    setPendingOrderData(ORDER);
+    setPaymentResult({
+      paymentMethod: { type: 'scheme' },
+      resultCode: 'IdentifyShopper',
+      action: { type: 'threeDS2', paymentData: 'spent-payment-data' },
+    });
+    adyenFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ resultCode, pspReference: 'PSP-3DS', paymentMethod: { type: 'scheme' } }),
+    });
+    const actions = { resolve: jest.fn(), reject: jest.fn() };
+    const onAdditionalDetails = createDefaultOnAdditionalDetails(BACKEND_URL, () => CART);
+    return onAdditionalDetails({ data: { details: { threeDSResult: 'r' } } }, { props: {} }, actions)
+      .then(() => actions);
+  }
+
+  it.each(['Authorised', 'Pending', 'Received'])(
+    'stores the %s result tagged with its order and without the 3DS2 action, so order/placed does not read it again',
+    async (resultCode) => {
+      await complete3DS(resultCode);
+
+      expect(getPaymentResultSync()).toEqual(expect.objectContaining({
+        orderNumber: ORDER.number, resultCode, pspReference: 'PSP-3DS',
+      }));
+      expect(getPaymentResultSync()).not.toHaveProperty('action');
+      expect(events.emit).toHaveBeenCalledWith('order/placed', ORDER);
+    },
+  );
+
+  it('does not store a refused 3DS2 result as the result of the order', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const actions = await complete3DS('Refused');
+
+    expect(actions.reject).toHaveBeenCalled();
+    expect(events.emit).not.toHaveBeenCalledWith('order/placed', expect.anything());
+    expect(getPaymentResultSync()?.orderNumber).toBeUndefined();
   });
 });
 

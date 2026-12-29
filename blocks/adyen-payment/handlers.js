@@ -646,6 +646,7 @@ export function createDefaultOnAdditionalDetails(
         // and call mountNative3DSComponent again, recreating the overlay.
         const storedPendingOrder = getPendingOrderData();
         setPaymentResult({
+          orderNumber: storedPendingOrder?.number,
           pspReference: result.pspReference,
           merchantReference: result.merchantReference,
           paymentMethod: result.paymentMethod, // ✅ Use backend response, not state.data

@@ -718,7 +718,7 @@ export default async function decorate(block) {
           // (which would trigger a redirect). The second order/placed invocation of
           // handleOrderPlaced will call getPaymentResult() — by the time it does,
           // the action field will already be gone from the in-memory cache.
-          const currentResult = result;
+          const currentResult = getPaymentResultSync();
           if (currentResult) {
             const { action: _action, ...resultWithoutAction } = currentResult;
             setPaymentResult(resultWithoutAction);
