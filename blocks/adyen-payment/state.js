@@ -99,30 +99,6 @@ export function getPaymentResultSync() {
   return null;
 }
 
-const COMPLETED_RESULT_CODES = ['Authorised', 'Pending', 'Received'];
-
-/**
- * The stored payment result, only when it records a completed payment for the given cart.
- *
- * The stored result outlives the checkout that wrote it (it is kept in localStorage) and can be
- * edited by the shopper, so on its own it proves nothing about the cart being placed. A result
- * written for another cart, still waiting on an action, or for a payment that did not succeed is
- * not returned.
- *
- * @param {string} cartId - The cart being placed
- * @returns {PaymentResult|null}
- */
-export function getCompletedPaymentResultForCart(cartId) {
-  const result = getPaymentResultSync();
-  if (!cartId || !result?.pspReference || result.cartId !== cartId) {
-    return null;
-  }
-  if (!COMPLETED_RESULT_CODES.includes(result.resultCode) || result.action) {
-    return null;
-  }
-  return result;
-}
-
 /**
  * Clear payment result from memory and storage.
  */
@@ -329,39 +305,6 @@ export function clearCheckoutAttemptId(cartId) {
   removeItem(key);
   // Note: Don't clear lastCheckoutAttemptId
   // - it may still be necessary for order confirmation/donation
-}
-
-// ============================================================================
-// REDIRECT PAYMENT CODE
-// ============================================================================
-// The Commerce payment method code (e.g. 'adyen_klarna_US') for redirect-based
-// flows. Stored before component.submit() so redirect.js can use the exact code
-// instead of reconstructing it from Adyen's paymentMethod.type (which has no
-// regional suffix and may not match Commerce's available_payment_methods list).
-// ============================================================================
-
-/**
- * Store the Commerce payment method code that will be used for the redirect.
- * Call this just before component.submit() for Klarna/Affirm redirect flows.
- * @param {string} code - Commerce payment method code (e.g. 'adyen_klarna_US')
- */
-export function setRedirectPaymentCode(code) {
-  setItem(STORAGE_KEYS.REDIRECT_PAYMENT_CODE, code);
-}
-
-/**
- * Get the stored Commerce payment method code for the current redirect.
- * @returns {string|null}
- */
-export function getRedirectPaymentCode() {
-  return getItem(STORAGE_KEYS.REDIRECT_PAYMENT_CODE);
-}
-
-/**
- * Clear the stored redirect payment code (call after use or on failure).
- */
-export function clearRedirectPaymentCode() {
-  removeItem(STORAGE_KEYS.REDIRECT_PAYMENT_CODE);
 }
 
 // ============================================================================

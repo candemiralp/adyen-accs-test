@@ -48,7 +48,7 @@ function exposeMountNative3DS(win, checkoutStub = null) {
   const handleDataUpdate = () => {};
 
   win.__mountNative3DSComponent = async (action, _orderData, options = {}) => {
-    const { onDismiss, onComplete, onMounted } = options;
+    const { onDismiss, onMounted } = options;
 
     // Duplicate-overlay guard
     const existing = win.document.querySelector('.adyen-3ds-overlay');
@@ -92,7 +92,6 @@ function exposeMountNative3DS(win, checkoutStub = null) {
     }
 
     overlay.__teardown = teardown;
-    overlay.__onComplete = typeof onComplete === 'function' ? onComplete : null;
 
     win.document.body.style.overflow = 'hidden';
 

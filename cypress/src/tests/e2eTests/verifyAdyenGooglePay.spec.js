@@ -155,7 +155,7 @@ describe('Adyen Google Pay – onSubmit resolves with Backend result code', () =
     interceptAdyenBackend();
     cy.visit(CHECKOUT_URL);
 
-    // Google Pay onSubmit calls triggerPlaceOrder() and resolves with { resultCode: 'Backend' }.
+    // Google Pay onSubmit places the order and resolves with { resultCode: 'Backend' }.
     // In a real browser this triggers the Google Pay sheet; in tests we verify the block
     // is mounted and has not shown an error (verifying the onSubmit path is intact via source review).
     cy.get(GPAY_BLOCK_SEL).should('exist');

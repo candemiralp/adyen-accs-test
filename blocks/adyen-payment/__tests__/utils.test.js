@@ -117,11 +117,19 @@ describe('Adyen Payment Utilities', () => {
       });
     });
 
-    it('should handle CLP (0 decimal places)', () => {
+    it('should handle CLP (2 decimal places at Adyen)', () => {
       const result = formatAmount(50000, 'CLP');
       expect(result).toEqual({
-        value: 50000,
+        value: 5000000,
         currency: 'CLP',
+      });
+    });
+
+    it('should handle IDR (0 decimal places at Adyen)', () => {
+      const result = formatAmount(150000, 'IDR');
+      expect(result).toEqual({
+        value: 150000,
+        currency: 'IDR',
       });
     });
   });
@@ -389,9 +397,9 @@ describe('Adyen Payment Utilities', () => {
 
   describe('minorUnitsFor (kept identical to the backend lib/currency.ts)', () => {
     it.each([
-      ['JPY', 0], ['KRW', 0], ['ISK', 0], ['VND', 0], ['XOF', 0], ['UGX', 0],
+      ['JPY', 0], ['KRW', 0], ['VND', 0], ['XOF', 0], ['UGX', 0], ['CVE', 0], ['IDR', 0],
       ['KWD', 3], ['BHD', 3], ['IQD', 3], ['LYD', 3],
-      ['USD', 2], ['EUR', 2], ['GBP', 2],
+      ['USD', 2], ['EUR', 2], ['GBP', 2], ['CLP', 2], ['ISK', 2], ['BIF', 2], ['MGA', 2],
     ])('%s has %d decimals', (currency, decimals) => {
       expect(minorUnitsFor(currency)).toBe(decimals);
     });
@@ -402,7 +410,7 @@ describe('Adyen Payment Utilities', () => {
     });
 
     it('converts currencies the old table missed', () => {
-      expect(formatAmount(1500, 'ISK')).toEqual({ value: 1500, currency: 'ISK' });
+      expect(formatAmount(1500, 'ISK')).toEqual({ value: 150000, currency: 'ISK' });
       expect(formatAmount(12.345, 'IQD')).toEqual({ value: 12345, currency: 'IQD' });
       expect(parseAmount({ value: 25000, currency: 'VND' })).toBe(25000);
     });
